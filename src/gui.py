@@ -14,6 +14,17 @@ import os
 import queue
 import re
 import sys
+
+# Windows 打包后 stdout 可能不存在，且控制台默认不是 UTF-8。
+# 统一在这里兜住，免得任何一处 print 中文就崩。
+try:
+    if sys.stdout is not None:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if sys.stderr is not None:
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except (AttributeError, ValueError):
+    pass
+
 import threading
 import time
 import tkinter as tk

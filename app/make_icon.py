@@ -99,6 +99,12 @@ def make_ico(out, sizes=(16, 32, 48, 64, 128, 256)):
 
 
 def main():
+    # Windows 控制台默认不是 UTF-8，print 中文会 UnicodeEncodeError
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
     out = sys.argv[1] if len(sys.argv) > 1 else "icon.icns"
 
     if out.lower().endswith(".ico"):
