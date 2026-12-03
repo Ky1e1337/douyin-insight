@@ -28,6 +28,27 @@ HOME = os.path.expanduser("~/.douyin-insight")
 COOKIE_PATH = os.path.join(HOME, "cookies.json")
 OUT_DIR = os.path.join(HOME, "output")
 
+UI_FONT = "TkDefaultFont"
+MONO_FONT = "TkFixedFont"
+
+
+def _pick_font(candidates):
+    """挑一个系统里真实存在的字体。
+
+    tkinter 遇到不存在的字体不会报错，只会静默回退到默认字体 —— 在 Windows 上
+    就会变成难看的宋体。所以这里先问 tk 有哪些字体，按优先级挑第一个存在的。
+    """
+    try:
+        import tkinter.font as tkfont
+        available = {f.lower() for f in tkfont.families()}
+    except Exception:  # noqa: BLE001
+        available = set()
+    for name in candidates:
+        if name.lower() in available:
+            return name
+    return candidates[-1]      # 都没有就用最后一个兜底
+
+
 BG = "#1e1f22"
 BG2 = "#2b2d31"
 BG3 = "#35373c"
@@ -93,6 +114,15 @@ class App(tk.Tk):
         self._stop_flag = False
         self.cur_log = None
 
+        # 字体按平台挑：macOS 用苹方，Windows 用微软雅黑
+        global UI_FONT, MONO_FONT
+        UI_FONT = _pick_font(["PingFang SC", "Microsoft YaHei UI",
+                              "Microsoft YaHei", "Noto Sans CJK SC",
+                              "Hiragino Sans GB", "Segoe UI", "TkDefaultFont"])
+        MONO_FONT = _pick_font(["Menlo", "Consolas", "Cascadia Mono",
+                                "DejaVu Sans Mono", "Courier New",
+                                "TkFixedFont"])
+
         self._style()
         self._header()
         self._banner()
@@ -117,12 +147,12 @@ class App(tk.Tk):
         st.map("TButton", foreground=[("active", "#ffffff")])
         st.map("TButton", background=[("active", "#43464c")])
         st.configure("Go.TButton", background=ACCENT, foreground="#ffffff",
-                     font=("PingFang SC", 12, "bold"), padding=[20, 9])
+                     font=(UI_FONT, 12, "bold"), padding=[20, 9])
         st.map("Go.TButton", background=[("active", "#3a8ee6")])
         st.configure("Stop.TButton", background="#8b3a3a", foreground="#ffffff",
-                     font=("PingFang SC", 12), padding=[16, 9])
+                     font=(UI_FONT, 12), padding=[16, 9])
         st.configure("Bar.TButton", background=BG3, foreground="#e6e6e6",
-                     font=("PingFang SC", 12), padding=[18, 8], width=8,
+                     font=(UI_FONT, 12), padding=[18, 8], width=8,
                      borderwidth=0)
         st.map("Bar.TButton",
                background=[("active", "#4a4d54"), ("pressed", "#565a61")],
@@ -145,7 +175,7 @@ class App(tk.Tk):
         st.configure("Treeview", background=BG2, fieldbackground=BG2,
                      foreground=FG, rowheight=27, borderwidth=0)
         st.configure("Treeview.Heading", background=BG, foreground=FG_DIM,
-                     borderwidth=0, font=("PingFang SC", 11, "bold"))
+                     borderwidth=0, font=(UI_FONT, 11, "bold"))
         st.map("Treeview", background=[("selected", "#2f4f6f")])
         st.configure("TProgressbar", background=ACCENT, troughcolor=BG2,
                      borderwidth=0)
@@ -155,17 +185,17 @@ class App(tk.Tk):
         bar.pack(fill="x", side="top")
         bar.pack_propagate(False)
         tk.Label(bar, text="抖音聚合采集", bg=BG2, fg=FG,
-                 font=("PingFang SC", 18, "bold")).pack(side="left", padx=22)
+                 font=(UI_FONT, 18, "bold")).pack(side="left", padx=22)
 
         # 作者署名，可点击跳 GitHub
         self.author_lbl = tk.Label(bar, text="by Ky1e1337", bg=BG2, fg=ACCENT,
-                                   font=("PingFang SC", 11),
+                                   font=(UI_FONT, 11),
                                    cursor="hand2")
         self.author_lbl.pack(side="left", padx=(0, 8))
         self.author_lbl.bind("<Button-1>", self._open_author)
 
         self.cookie_lbl = tk.Label(bar, text="", bg=BG2, fg=FG_DIM,
-                                   font=("PingFang SC", 11))
+                                   font=(UI_FONT, 11))
         self.cookie_lbl.pack(side="left", padx=6)
         for text, cmd in (("设置登录", self._open_login),
                           ("输出目录", self._open_output)):
@@ -206,7 +236,7 @@ class App(tk.Tk):
         改成单个 Label 直接挂在窗口上，最稳。"""
         self.banner_lbl = tk.Label(
             self, text="", bg=ACCENT, fg="#ffffff", anchor="w",
-            justify="left", font=("PingFang SC", 12, "bold"),
+            justify="left", font=(UI_FONT, 12, "bold"),
             padx=16, pady=9,
         )
         self.banner_shown = False
@@ -235,22 +265,22 @@ class App(tk.Tk):
         bar.pack(fill="x", side="bottom")
         bar.pack_propagate(False)
         self.status = tk.Label(bar, text="就绪", bg=BG2, fg=FG_DIM,
-                               font=("PingFang SC", 11), anchor="w")
+                               font=(UI_FONT, 11), anchor="w")
         self.status.pack(side="left", padx=18)
         self.prog = ttk.Progressbar(bar, mode="indeterminate", length=150)
         self.prog.pack(side="right", padx=18, pady=9)
         self.count_lbl = tk.Label(bar, text="", bg=BG2, fg=ACCENT,
-                                  font=("PingFang SC", 11, "bold"))
+                                  font=(UI_FONT, 11, "bold"))
         self.count_lbl.pack(side="right", padx=6)
 
     # ---------- 组件 ----------
     def _field(self, parent, label, width=None, default=""):
         box = tk.Frame(parent, bg=BG2)
         tk.Label(box, text=label, bg=BG2, fg=FG_DIM,
-                 font=("PingFang SC", 11), anchor="w").pack(fill="x")
-        e = ttk.Entry(box, font=("PingFang SC", 12),
+                 font=(UI_FONT, 11), anchor="w").pack(fill="x")
+        e = ttk.Entry(box, font=(UI_FONT, 12),
                       width=width) if width else ttk.Entry(
-                          box, font=("PingFang SC", 12))
+                          box, font=(UI_FONT, 12))
         e.pack(fill="x", pady=(4, 0))
         if default:
             e.insert(0, default)
@@ -259,9 +289,9 @@ class App(tk.Tk):
     def _combo(self, parent, label, values, default=None):
         box = tk.Frame(parent, bg=BG2)
         tk.Label(box, text=label, bg=BG2, fg=FG_DIM,
-                 font=("PingFang SC", 11), anchor="w").pack(fill="x")
+                 font=(UI_FONT, 11), anchor="w").pack(fill="x")
         c = ttk.Combobox(box, values=values, state="readonly",
-                         font=("PingFang SC", 12))
+                         font=(UI_FONT, 12))
         c.pack(fill="x", pady=(4, 0))
         pick = default if default in values else (values[0] if values else "")
         c.set(pick)
@@ -271,7 +301,7 @@ class App(tk.Tk):
         wrap = tk.Frame(parent, bg=BG)
         wrap.pack(fill="both", expand=True, padx=16, pady=(8, 12))
         txt = tk.Text(wrap, bg=BG2, fg=FG, relief="flat", wrap="word",
-                      font=("Menlo", 11), padx=12, pady=9,
+                      font=(MONO_FONT, 11), padx=12, pady=9,
                       insertbackground=FG, state="disabled", height=height)
         sb = tk.Scrollbar(wrap, command=txt.yview, bg=BG2, troughcolor=BG2,
                           borderwidth=0, width=10)
@@ -333,7 +363,7 @@ class App(tk.Tk):
         tk.Frame(grid, bg=BG3, height=1).pack(fill="x", pady=12)
 
         tk.Label(grid, text="筛选条件 —— 决定导出谁", bg=BG2, fg=ACCENT,
-                 font=("PingFang SC", 12, "bold"), anchor="w").pack(fill="x")
+                 font=(UI_FONT, 12, "bold"), anchor="w").pack(fill="x")
 
         r3 = tk.Frame(grid, bg=BG2)
         r3.pack(fill="x", pady=(8, 0))
@@ -356,7 +386,7 @@ class App(tk.Tk):
         tk.Checkbutton(r4, text="跳过作者本人的评论", variable=self.l_only1,
                        bg=BG2, fg=FG, selectcolor=BG3,
                        activebackground=BG2, activeforeground=FG,
-                       font=("PingFang SC", 11)).pack(side="left")
+                       font=(UI_FONT, 11)).pack(side="left")
 
         btns = tk.Frame(f, bg=BG)
         btns.pack(fill="x", padx=16, pady=(12, 0))
@@ -369,7 +399,7 @@ class App(tk.Tk):
         ttk.Button(btns, text="导出 CSV",
                    command=self._export).pack(side="left", padx=10)
         tk.Label(btns, text="双击某行打开评论者主页", bg=BG, fg=FG_DIM,
-                 font=("PingFang SC", 10)).pack(side="right")
+                 font=(UI_FONT, 10)).pack(side="right")
 
         cols = [("nickname", "昵称", 130, "w"), ("ip", "IP", 70, "center"),
                 ("digg", "赞", 55, "e"), ("text", "评论内容", 360, "w"),
@@ -557,10 +587,10 @@ class App(tk.Tk):
 
         # ---- 或者贴链接 ----
         tk.Label(inner, text="② 或者贴作品链接（一行一个，视频和图文都支持）",
-                 bg=BG2, fg=FG_DIM, font=("PingFang SC", 11),
+                 bg=BG2, fg=FG_DIM, font=(UI_FONT, 11),
                  anchor="w").pack(fill="x")
         self.k_links = tk.Text(inner, bg=BG3, fg=FG, relief="flat", height=5,
-                               font=("Menlo", 11), padx=10, pady=8,
+                               font=(MONO_FONT, 11), padx=10, pady=8,
                                insertbackground=FG)
         self.k_links.pack(fill="x", pady=(6, 10))
 
@@ -573,7 +603,7 @@ class App(tk.Tk):
             tk.Checkbutton(opt, text=text, variable=var, bg=BG2, fg=FG,
                            selectcolor=BG3, activebackground=BG2,
                            activeforeground=FG,
-                           font=("PingFang SC", 11)).pack(side="left",
+                           font=(UI_FONT, 11)).pack(side="left",
                                                           padx=(0, 20))
         b, self.k_dlmax = self._field(opt, "最多下载几个（0=全部）",
                                       width=16, default="0")
@@ -587,13 +617,13 @@ class App(tk.Tk):
                        variable=self.k_expand, bg=BG2, fg=FG,
                        selectcolor=BG3, activebackground=BG2,
                        activeforeground=FG,
-                       font=("PingFang SC", 11)).pack(side="left")
+                       font=(UI_FONT, 11)).pack(side="left")
         self.k_expand_pages = ttk.Entry(sub, width=5,
-                                        font=("PingFang SC", 12))
+                                        font=(UI_FONT, 12))
         self.k_expand_pages.insert(0, "3")
         self.k_expand_pages.pack(side="left", padx=4)
         tk.Label(sub, text="页作品（每页约 18 条）", bg=BG2, fg=FG_DIM,
-                 font=("PingFang SC", 11)).pack(side="left")
+                 font=(UI_FONT, 11)).pack(side="left")
 
         btns = tk.Frame(f, bg=BG)
         btns.pack(fill="x", padx=16, pady=(12, 0))
@@ -929,10 +959,10 @@ class App(tk.Tk):
                        variable=self.u_download, bg=BG2, fg=FG,
                        selectcolor=BG3, activebackground=BG2,
                        activeforeground=FG,
-                       font=("PingFang SC", 11)).pack(side="left")
+                       font=(UI_FONT, 11)).pack(side="left")
         tk.Label(opt, text="　「最多下载几个」填 0 = 全部",
                  bg=BG2, fg=FG_DIM,
-                 font=("PingFang SC", 10)).pack(side="left")
+                 font=(UI_FONT, 10)).pack(side="left")
 
         btns = tk.Frame(f, bg=BG)
         btns.pack(fill="x", padx=16, pady=(12, 0))
@@ -943,7 +973,7 @@ class App(tk.Tk):
                    command=self._export).pack(side="left", padx=10)
 
         self.u_info = tk.Label(f, text="", bg=BG, fg=FG, anchor="w",
-                               font=("PingFang SC", 12))
+                               font=(UI_FONT, 12))
         self.u_info.pack(fill="x", padx=18, pady=(10, 0))
 
         cols = [("digg", "点赞", 80, "e"), ("comment", "评论", 70, "e"),
@@ -1060,26 +1090,26 @@ class App(tk.Tk):
         ttk.Button(btns, text="保存结果",
                    command=self._save_ai).pack(side="left")
         self.ai_cfg_lbl = tk.Label(btns, text="", bg=BG, fg=FG_DIM,
-                                   font=("PingFang SC", 10))
+                                   font=(UI_FONT, 10))
         self.ai_cfg_lbl.pack(side="right")
         self._refresh_ai_label()
 
         wrap = tk.Frame(f, bg=BG)
         wrap.pack(fill="both", expand=True, padx=16, pady=(10, 12))
         self.ai_out = tk.Text(wrap, bg=BG2, fg=FG, relief="flat", wrap="word",
-                              font=("PingFang SC", 12), padx=16, pady=12,
+                              font=(UI_FONT, 12), padx=16, pady=12,
                               insertbackground=FG, state="disabled")
         sb = tk.Scrollbar(wrap, command=self.ai_out.yview, bg=BG2,
                           troughcolor=BG2, borderwidth=0, width=10)
         self.ai_out.config(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         self.ai_out.pack(side="left", fill="both", expand=True)
-        for tag, cfg in (("h1", {"font": ("PingFang SC", 15, "bold"),
+        for tag, cfg in (("h1", {"font": (UI_FONT, 15, "bold"),
                                  "foreground": ACCENT, "spacing1": 10,
                                  "spacing3": 4}),
-                         ("h2", {"font": ("PingFang SC", 13, "bold"),
+                         ("h2", {"font": (UI_FONT, 13, "bold"),
                                  "foreground": "#8ec6ff", "spacing1": 8}),
-                         ("body", {"font": ("PingFang SC", 12)}),
+                         ("body", {"font": (UI_FONT, 12)}),
                          ("dim", {"foreground": FG_DIM})):
             self.ai_out.tag_config(tag, **cfg)
         return f
@@ -1250,11 +1280,11 @@ class App(tk.Tk):
         cfg = llm.resolve_config()
 
         tk.Label(win, text="AI 接口设置", bg=BG, fg=FG,
-                 font=("PingFang SC", 15, "bold")).pack(anchor="w", padx=24,
+                 font=(UI_FONT, 15, "bold")).pack(anchor="w", padx=24,
                                                         pady=(20, 4))
         tk.Label(win, text="默认 DeepSeek。换别的服务就改 base_url，"
                            "只要兼容 /chat/completions 都行。",
-                 bg=BG, fg=FG_DIM, font=("PingFang SC", 11),
+                 bg=BG, fg=FG_DIM, font=(UI_FONT, 11),
                  justify="left").pack(anchor="w", padx=24)
 
         form = tk.Frame(win, bg=BG)
@@ -1275,7 +1305,7 @@ class App(tk.Tk):
         e_key.config(show="•")
 
         msg = tk.Label(win, text="", bg=BG, fg=FG_DIM,
-                       font=("PingFang SC", 11))
+                       font=(UI_FONT, 11))
         msg.pack(anchor="w", padx=24, pady=(10, 0))
 
         def save():
@@ -1358,7 +1388,7 @@ class App(tk.Tk):
                    command=self._go_convert).pack(anchor="w", pady=(10, 0))
 
         self.v_out = tk.Text(f, bg=BG2, fg=FG, relief="flat", height=12,
-                             font=("Menlo", 12), padx=14, pady=12,
+                             font=(MONO_FONT, 12), padx=14, pady=12,
                              insertbackground=FG, state="disabled")
         self.v_out.pack(fill="both", expand=True, padx=16, pady=14)
         return f
@@ -1511,8 +1541,14 @@ class App(tk.Tk):
 
     def _open_output(self):
         os.makedirs(OUT_DIR, exist_ok=True)
-        import subprocess
-        subprocess.Popen(["open", OUT_DIR])
+        if sys.platform == "win32":
+            os.startfile(OUT_DIR)          # noqa: S606
+        elif sys.platform == "darwin":
+            import subprocess
+            subprocess.Popen(["open", OUT_DIR])
+        else:
+            import subprocess
+            subprocess.Popen(["xdg-open", OUT_DIR])
 
     def _open_login(self):
         win = tk.Toplevel(self)
@@ -1522,7 +1558,7 @@ class App(tk.Tk):
         win.transient(self)
 
         tk.Label(win, text="粘贴抖音 cookie", bg=BG, fg=FG,
-                 font=("PingFang SC", 14, "bold")).pack(anchor="w", padx=22,
+                 font=(UI_FONT, 14, "bold")).pack(anchor="w", padx=22,
                                                         pady=(20, 6))
         tk.Label(win, text=("1. 浏览器打开 douyin.com 登录\n"
                             "2. F12 → Network → 刷新\n"
@@ -1530,15 +1566,15 @@ class App(tk.Tk):
                             "复制 Request Headers 里的 Cookie 整行\n"
                             "4. 粘到下面"),
                  bg=BG, fg=FG_DIM, justify="left",
-                 font=("PingFang SC", 11)).pack(anchor="w", padx=22)
+                 font=(UI_FONT, 11)).pack(anchor="w", padx=22)
 
         txt = tk.Text(win, bg=BG2, fg=FG, relief="flat", height=12,
-                      font=("Menlo", 10), padx=12, pady=10,
+                      font=(MONO_FONT, 10), padx=12, pady=10,
                       insertbackground=FG)
         txt.pack(fill="both", expand=True, padx=22, pady=(10, 6))
 
         msg = tk.Label(win, text="", bg=BG, fg=FG_DIM,
-                       font=("PingFang SC", 11))
+                       font=(UI_FONT, 11))
         msg.pack(anchor="w", padx=22)
 
         def do_save():

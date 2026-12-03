@@ -1,0 +1,115 @@
+name: Build desktop apps
+
+# 在真实机器上构建 —— PyInstaller 不支持交叉编译，
+# 所以 Windows 版必须在 Windows runner 上打。
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: Windows x64
+            artifact: DouyinCollector-Windows-x64
+          - os: macos-14
+            label: macOS arm64
+            artifact: DouyinCollector-macOS-arm64
+          - os: macos-13
+            label: macOS x64
+            artifact: DouyinCollector-macOS-x64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Generate icon
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            python app/make_icon.py app/icon.ico
+          else
+            python app/make_icon.py app/icon.icns
+          fi
+
+      - name: Build
+        run: python -m PyInstaller app.spec --noconfirm --clean
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist/DouyinCollector/*" `
+            -DestinationPath "${{ matrix.artifact }}.zip"
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          ARM=$(uname -m)
+          APP=$(find dist -maxdepth 1 -name "*.app" | head -1)
+          echo "打包 $APP（$ARM）"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "${{ matrix.artifact }}.zip"
+
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # 无界面启动测试：能 import 全部模块、建出窗口对象就算过
+          $env:PYTHONPATH = "dist/DouyinCollector"
+          python -c @"
+          import sys, os
+          sys.path.insert(0, os.path.abspath('src'))
+          import tkinter, wreq, douyin_api, llm, analyze, login
+          print('deps ok')
+          import gui
+          app = gui.App()
+          app.update()
+          print('window ok:', app.winfo_width(), 'x', app.winfo_height())
+          app.destroy()
+          "@
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}.zip
+          if-no-files-found: error
+
+  release:
+    name: Attach to release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Flatten
+        run: |
+          mkdir -p out
+          find artifacts -name "*.zip" -exec cp {} out/ \;
+          ls -lh out
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: out/*.zip
+          generate_release_notes: true

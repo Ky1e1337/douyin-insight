@@ -13,6 +13,14 @@ import sys
 block_cipher = None
 SRC = os.path.abspath("src")
 
+# 图标按平台选：macOS 用 .icns，Windows 用 .ico
+if sys.platform == "win32":
+    ICON = "app/icon.ico" if os.path.exists("app/icon.ico") else None
+    APP_NAME = "DouyinCollector"
+else:
+    ICON = "app/icon.icns" if os.path.exists("app/icon.icns") else None
+    APP_NAME = "抖音聚合采集"
+
 a = Analysis(
     [os.path.join(SRC, "gui.py")],
     pathex=[SRC],
@@ -46,7 +54,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="抖音聚合采集",
+    name=APP_NAME,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -67,23 +75,24 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="抖音聚合采集",
+    name=APP_NAME,
 )
 
-app = BUNDLE(
-    coll,
-    name="抖音聚合采集.app",
-    icon="app/icon.icns" if os.path.exists("app/icon.icns") else None,
-    bundle_identifier="com.douyininsight.app",
-    info_plist={
-        "CFBundleName": "抖音聚合采集",
-        "CFBundleDisplayName": "抖音聚合采集",
-        "CFBundleShortVersionString": "1.0",
-        "CFBundleVersion": "1.0",
-        "NSHighResolutionCapable": True,
-        "LSMinimumSystemVersion": "11.0",
-        "LSApplicationCategoryType": "public.app-category.productivity",
-        # 关键：让 App 有自己的 window server 会话
-        "NSPrincipalClass": "NSApplication",
-    },
-)
+if sys.platform != "win32":
+    app = BUNDLE(
+        coll,
+        name="抖音聚合采集.app",
+        icon=ICON,
+        bundle_identifier="com.douyininsight.app",
+        info_plist={
+            "CFBundleName": "抖音聚合采集",
+            "CFBundleDisplayName": "抖音聚合采集",
+            "CFBundleShortVersionString": "1.0",
+            "CFBundleVersion": "1.0",
+            "NSHighResolutionCapable": True,
+            "LSMinimumSystemVersion": "11.0",
+            "LSApplicationCategoryType": "public.app-category.productivity",
+            # 关键：让 App 有自己的 window server 会话
+            "NSPrincipalClass": "NSApplication",
+        },
+    )

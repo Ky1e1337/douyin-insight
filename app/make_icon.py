@@ -68,8 +68,43 @@ def draw_png(size, path):
         f.write(png)
 
 
+def make_ico(out, sizes=(16, 32, 48, 64, 128, 256)):
+    """生成 Windows .ico。Vista 以后的 ico 可以直接内嵌 PNG 数据，
+    省去 BMP + AND mask 那套老格式。"""
+    import struct
+    import tempfile as _tmp
+
+    tmpdir = _tmp.mkdtemp()
+    blobs = []
+    for s in sizes:
+        path = os.path.join(tmpdir, f"{s}.png")
+        draw_png(s, path)
+        with open(path, "rb") as f:
+            blobs.append((s, f.read()))
+
+    header = struct.pack("<HHH", 0, 1, len(blobs))   # reserved, type=1(icon), count
+    offset = 6 + 16 * len(blobs)
+    directory, data = b"", b""
+    for size, blob in blobs:
+        # 宽高字节：256 用 0 表示
+        dim = 0 if size >= 256 else size
+        directory += struct.pack("<BBBBHHII", dim, dim, 0, 0, 1, 32,
+                                 len(blob), offset)
+        data += blob
+        offset += len(blob)
+
+    with open(out, "wb") as f:
+        f.write(header + directory + data)
+    print(f"图标已生成 {out}（{len(blobs)} 个尺寸）")
+
+
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else "icon.icns"
+
+    if out.lower().endswith(".ico"):
+        make_ico(out)
+        return
+
     tmp = tempfile.mkdtemp()
     iconset = os.path.join(tmp, "AppIcon.iconset")
     os.makedirs(iconset, exist_ok=True)
@@ -80,6 +115,9 @@ def main():
     for px, name in sizes:
         draw_png(px, os.path.join(iconset, f"icon_{name}.png"))
 
+    if sys.platform != "darwin":
+        print("iconutil 只在 macOS 上有；Windows 请生成 .ico（见 make_ico）")
+        return
     subprocess.run(["iconutil", "-c", "icns", iconset, "-o", out], check=True)
     print(f"图标已生成 {out}")
 
