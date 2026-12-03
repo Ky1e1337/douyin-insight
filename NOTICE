@@ -1,0 +1,22 @@
+douyin-insight
+Copyright 2026 Ky1e1337
+https://github.com/Ky1e1337
+
+本项目的签名算法实现来自以下项目，按其 Apache-2.0 许可使用：
+
+------------------------------------------------------------------------
+Douyin_TikTok_Download_API
+Copyright 2021-2026 Evil0ctal and contributors
+
+Licensed under the Apache License, Version 2.0. The full text is in the
+LICENSE file next to this one.
+
+https://github.com/Evil0ctal/Douyin_TikTok_Download_API
+------------------------------------------------------------------------
+
+涉及文件：
+  src/signature/abogus.py    A-Bogus 签名（逆向自 bdms.js）
+  src/signature/sm3.py       SM3 哈希
+  src/signature/websign.py   x-secsdk-web-signature 签名
+
+这些文件未修改算法逻辑，仅调整了 import 路径。

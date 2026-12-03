@@ -1,0 +1,23 @@
+# 构建产物
+build/
+dist/
+*.app/
+*.spec.bak
+
+# 虚拟环境
+.venv/
+venv/
+
+# 用户数据（绝不提交：含登录态和 API key）
+output/
+cookies.json
+.env
+*.log
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# macOS
+.DS_Store

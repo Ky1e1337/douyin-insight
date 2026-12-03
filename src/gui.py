@@ -1,0 +1,1592 @@
+#!/usr/bin/env python3
+"""抖音聚合采集 —— 桌面界面。
+
+核心是**评论区获客**：按关键词搜索作品 → 采集评论 → 用评论关键词和 IP 属地
+筛出有购买意向的人 → 导出 CSV（含昵称、主页链接、IP、评论内容）。
+
+四个标签页：
+  关键词获客 · 作品链接采集 · 主页作品 · 链接转换
+"""
+
+import asyncio
+import csv
+import os
+import queue
+import re
+import sys
+import threading
+import time
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import douyin_api as api  # noqa: E402
+import llm  # noqa: E402
+
+HOME = os.path.expanduser("~/.douyin-insight")
+COOKIE_PATH = os.path.join(HOME, "cookies.json")
+OUT_DIR = os.path.join(HOME, "output")
+
+BG = "#1e1f22"
+BG2 = "#2b2d31"
+BG3 = "#35373c"
+FG = "#e6e6e6"
+FG_DIM = "#9aa0a6"
+ACCENT = "#4a9eff"
+OK = "#3fb950"
+WARN = "#d29922"
+ERR = "#f85149"
+
+
+def load_env():
+    path = os.path.join(HOME, ".env")
+    if not os.path.exists(path):
+        return
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, _, v = line.partition("=")
+                k, v = k.strip(), v.strip().strip('"').strip("'")
+                if k and v and k not in os.environ:
+                    os.environ[k] = v
+    except OSError:
+        pass
+
+
+load_env()
+
+
+class Worker(threading.Thread):
+    def __init__(self, msgq, coro_factory):
+        super().__init__(daemon=True)
+        self.msgq = msgq
+        self.coro_factory = coro_factory
+
+    def run(self):
+        try:
+            asyncio.run(self.coro_factory(self))
+        except api.NotLoggedIn as e:
+            self.msgq.put(("log", f"需要登录：{e}", "err"))
+        except api.DouyinError as e:
+            self.msgq.put(("log", f"抖音接口：{e}", "err"))
+        except Exception as e:  # noqa: BLE001
+            self.msgq.put(("log", f"出错：{type(e).__name__}: {e}", "err"))
+        finally:
+            self.msgq.put(("done", None, None))
+
+
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("抖音聚合采集  ·  by Ky1e1337")
+        self.geometry("1180x800")
+        self.minsize(1000, 690)
+        self.configure(bg=BG)
+
+        self.msgq = queue.Queue()
+        self.worker = None
+        self.results = []
+        self._stop_flag = False
+        self.cur_log = None
+
+        self._style()
+        self._header()
+        self._banner()
+        self._tabs()
+        self._statusbar()
+        self.after(80, self._pump)
+
+    # ---------- 外观 ----------
+    def _style(self):
+        st = ttk.Style(self)
+        st.theme_use("clam")
+        st.configure(".", background=BG, foreground=FG, fieldbackground=BG2)
+        st.configure("TFrame", background=BG)
+        st.configure("TLabel", background=BG, foreground=FG)
+        st.configure("TNotebook", background=BG, borderwidth=0)
+        st.configure("TNotebook.Tab", background=BG2, foreground=FG_DIM,
+                     padding=[20, 10], borderwidth=0)
+        st.map("TNotebook.Tab", background=[("selected", BG)],
+               foreground=[("selected", ACCENT)])
+        st.configure("TButton", background=BG3, foreground="#ffffff",
+                     borderwidth=0, padding=[14, 8])
+        st.map("TButton", foreground=[("active", "#ffffff")])
+        st.map("TButton", background=[("active", "#43464c")])
+        st.configure("Go.TButton", background=ACCENT, foreground="#ffffff",
+                     font=("PingFang SC", 12, "bold"), padding=[20, 9])
+        st.map("Go.TButton", background=[("active", "#3a8ee6")])
+        st.configure("Stop.TButton", background="#8b3a3a", foreground="#ffffff",
+                     font=("PingFang SC", 12), padding=[16, 9])
+        st.configure("Bar.TButton", background=BG3, foreground="#e6e6e6",
+                     font=("PingFang SC", 12), padding=[18, 8], width=8,
+                     borderwidth=0)
+        st.map("Bar.TButton",
+               background=[("active", "#4a4d54"), ("pressed", "#565a61")],
+               foreground=[("active", "#ffffff")])
+        st.configure("TEntry", fieldbackground=BG3, foreground=FG,
+                     insertcolor=FG, borderwidth=0, padding=7)
+        st.configure("TCombobox", fieldbackground=BG3, foreground=FG,
+                     background=BG3, borderwidth=0, padding=6, arrowcolor=FG)
+        # 只读态要单独 map，否则 clam 主题会用白底
+        st.map("TCombobox",
+               fieldbackground=[("readonly", BG3), ("!disabled", BG3)],
+               foreground=[("readonly", FG), ("!disabled", FG)],
+               selectbackground=[("readonly", BG3)],
+               selectforeground=[("readonly", FG)])
+        # 下拉列表本身是 Listbox，也要改
+        self.option_add("*TCombobox*Listbox.background", BG3)
+        self.option_add("*TCombobox*Listbox.foreground", FG)
+        self.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
+        self.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
+        st.configure("Treeview", background=BG2, fieldbackground=BG2,
+                     foreground=FG, rowheight=27, borderwidth=0)
+        st.configure("Treeview.Heading", background=BG, foreground=FG_DIM,
+                     borderwidth=0, font=("PingFang SC", 11, "bold"))
+        st.map("Treeview", background=[("selected", "#2f4f6f")])
+        st.configure("TProgressbar", background=ACCENT, troughcolor=BG2,
+                     borderwidth=0)
+
+    def _header(self):
+        bar = tk.Frame(self, bg=BG2, height=64)
+        bar.pack(fill="x", side="top")
+        bar.pack_propagate(False)
+        tk.Label(bar, text="抖音聚合采集", bg=BG2, fg=FG,
+                 font=("PingFang SC", 18, "bold")).pack(side="left", padx=22)
+
+        # 作者署名，可点击跳 GitHub
+        self.author_lbl = tk.Label(bar, text="by Ky1e1337", bg=BG2, fg=ACCENT,
+                                   font=("PingFang SC", 11),
+                                   cursor="hand2")
+        self.author_lbl.pack(side="left", padx=(0, 8))
+        self.author_lbl.bind("<Button-1>", self._open_author)
+
+        self.cookie_lbl = tk.Label(bar, text="", bg=BG2, fg=FG_DIM,
+                                   font=("PingFang SC", 11))
+        self.cookie_lbl.pack(side="left", padx=6)
+        for text, cmd in (("设置登录", self._open_login),
+                          ("输出目录", self._open_output)):
+            ttk.Button(bar, text=text, style="Bar.TButton",
+                       command=cmd).pack(side="right", padx=8, pady=15)
+        self._refresh_cookie()
+
+    def _open_author(self, _event=None):
+        import webbrowser
+        webbrowser.open("https://github.com/Ky1e1337")
+
+    def _refresh_cookie(self):
+        if not os.path.exists(COOKIE_PATH):
+            self.cookie_lbl.config(text="● 未登录", fg=ERR)
+            return
+        try:
+            _, items = api.load_cookies(COOKIE_PATH)
+        except Exception:  # noqa: BLE001
+            self.cookie_lbl.config(text="● cookie 损坏", fg=ERR)
+            return
+        if api.cookie_has_login(items):
+            self.cookie_lbl.config(text="● 已登录", fg=OK)
+        else:
+            self.cookie_lbl.config(text="● 未登录", fg=WARN)
+
+    def _tabs(self):
+        self.nb = ttk.Notebook(self)
+        self.nb.pack(fill="both", expand=True, padx=14, pady=(12, 0))
+        self.nb.add(self._tab_lead(), text="  关键词获客  ")
+        self.nb.add(self._tab_links(), text="  作品链接采集  ")
+        self.nb.add(self._tab_user(), text="  主页作品  ")
+        self.nb.add(self._tab_ai(), text="  爆款拆解  ")
+        self.nb.add(self._tab_convert(), text="  链接转换  ")
+        self.nb.select(0)
+
+    def _banner(self):
+        """顶部进度横幅。之前用 Frame+Label 两层，频繁更新时会渲染残缺，
+        改成单个 Label 直接挂在窗口上，最稳。"""
+        self.banner_lbl = tk.Label(
+            self, text="", bg=ACCENT, fg="#ffffff", anchor="w",
+            justify="left", font=("PingFang SC", 12, "bold"),
+            padx=16, pady=9,
+        )
+        self.banner_shown = False
+
+    def _show_banner(self, text, pct=""):
+        full = f"{text}　　{pct}" if pct else text
+        # 1) 状态栏（底部左侧）—— 空间固定，一定能画出来
+        if hasattr(self, "status"):
+            self.status.config(text=full, fg=FG)
+        # 2) 顶部横幅也更新，能显示就显示
+        self.banner_lbl.config(text=full)
+        if not self.banner_shown:
+            try:
+                self.banner_lbl.pack(fill="x", side="top", before=self.nb)
+                self.banner_shown = True
+            except tk.TclError:
+                pass
+
+    def _hide_banner(self):
+        if self.banner_shown:
+            self.banner_lbl.pack_forget()
+            self.banner_shown = False
+
+    def _statusbar(self):
+        bar = tk.Frame(self, bg=BG2, height=36)
+        bar.pack(fill="x", side="bottom")
+        bar.pack_propagate(False)
+        self.status = tk.Label(bar, text="就绪", bg=BG2, fg=FG_DIM,
+                               font=("PingFang SC", 11), anchor="w")
+        self.status.pack(side="left", padx=18)
+        self.prog = ttk.Progressbar(bar, mode="indeterminate", length=150)
+        self.prog.pack(side="right", padx=18, pady=9)
+        self.count_lbl = tk.Label(bar, text="", bg=BG2, fg=ACCENT,
+                                  font=("PingFang SC", 11, "bold"))
+        self.count_lbl.pack(side="right", padx=6)
+
+    # ---------- 组件 ----------
+    def _field(self, parent, label, width=None, default=""):
+        box = tk.Frame(parent, bg=BG2)
+        tk.Label(box, text=label, bg=BG2, fg=FG_DIM,
+                 font=("PingFang SC", 11), anchor="w").pack(fill="x")
+        e = ttk.Entry(box, font=("PingFang SC", 12),
+                      width=width) if width else ttk.Entry(
+                          box, font=("PingFang SC", 12))
+        e.pack(fill="x", pady=(4, 0))
+        if default:
+            e.insert(0, default)
+        return box, e
+
+    def _combo(self, parent, label, values, default=None):
+        box = tk.Frame(parent, bg=BG2)
+        tk.Label(box, text=label, bg=BG2, fg=FG_DIM,
+                 font=("PingFang SC", 11), anchor="w").pack(fill="x")
+        c = ttk.Combobox(box, values=values, state="readonly",
+                         font=("PingFang SC", 12))
+        c.pack(fill="x", pady=(4, 0))
+        pick = default if default in values else (values[0] if values else "")
+        c.set(pick)
+        return box, c
+
+    def _log_area(self, parent, height=6):
+        wrap = tk.Frame(parent, bg=BG)
+        wrap.pack(fill="both", expand=True, padx=16, pady=(8, 12))
+        txt = tk.Text(wrap, bg=BG2, fg=FG, relief="flat", wrap="word",
+                      font=("Menlo", 11), padx=12, pady=9,
+                      insertbackground=FG, state="disabled", height=height)
+        sb = tk.Scrollbar(wrap, command=txt.yview, bg=BG2, troughcolor=BG2,
+                          borderwidth=0, width=10)
+        txt.config(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        txt.pack(side="left", fill="both", expand=True)
+        for tag, color in (("info", FG), ("ok", OK), ("warn", WARN),
+                           ("err", ERR), ("dim", FG_DIM)):
+            txt.tag_config(tag, foreground=color)
+        return txt
+
+    def _tree(self, parent, columns, height=9):
+        wrap = tk.Frame(parent, bg=BG)
+        wrap.pack(fill="both", expand=True, padx=16, pady=(6, 10))
+        tv = ttk.Treeview(wrap, columns=[x[0] for x in columns],
+                          show="headings", height=height)
+        for key, title, width, anchor in columns:
+            tv.heading(key, text=title)
+            tv.column(key, width=width, anchor=anchor,
+                      stretch=(key in ("text", "desc")))
+        sb = tk.Scrollbar(wrap, command=tv.yview, bg=BG2, troughcolor=BG2,
+                          borderwidth=0, width=10)
+        tv.config(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        tv.pack(side="left", fill="both", expand=True)
+        return tv
+
+    def _write_log(self, text, level="info"):
+        area = self.cur_log
+        if area is None:
+            return
+        area.config(state="normal")
+        area.insert("end", text + "\n", level)
+        area.see("end")
+        area.config(state="disabled")
+
+    # ================= 标签页 1：关键词获客 =================
+    def _tab_lead(self):
+        f = tk.Frame(self.nb, bg=BG)
+
+        card = tk.Frame(f, bg=BG2)
+        card.pack(fill="x", padx=16, pady=(14, 0))
+        grid = tk.Frame(card, bg=BG2)
+        grid.pack(fill="x", padx=16, pady=14)
+
+        b, self.l_kw = self._field(
+            grid, "① 搜索关键词 —— 想搜什么就填这里（多个用换行分隔）")
+        b.pack(fill="x")
+
+        r2 = tk.Frame(grid, bg=BG2)
+        r2.pack(fill="x", pady=(10, 0))
+        b, self.l_pages = self._field(r2, "每个词搜几页", width=10, default="3")
+        b.pack(side="left", padx=(0, 12))
+        b, self.l_count = self._field(r2, "每页作品数", width=10, default="20")
+        b.pack(side="left", padx=(0, 12))
+        b, self.l_sort = self._combo(r2, "排序", ["综合", "最新", "最多点赞"])
+        b.pack(side="left")
+
+        tk.Frame(grid, bg=BG3, height=1).pack(fill="x", pady=12)
+
+        tk.Label(grid, text="筛选条件 —— 决定导出谁", bg=BG2, fg=ACCENT,
+                 font=("PingFang SC", 12, "bold"), anchor="w").pack(fill="x")
+
+        r3 = tk.Frame(grid, bg=BG2)
+        r3.pack(fill="x", pady=(8, 0))
+        b, self.l_ckw = self._field(
+            r3, "② 评论关键词 —— 只保留评论里含这些词的（留空=全要）")
+        b.pack(side="left", fill="x", expand=True, padx=(0, 12))
+        b, self.l_ip = self._field(r3, "③ IP 属地（留空=不限）",
+                                   width=14)
+        b.pack(side="left")
+
+        r4 = tk.Frame(grid, bg=BG2)
+        r4.pack(fill="x", pady=(10, 0))
+        b, self.l_max = self._field(r4, "命中多少条就停", width=12,
+                                    default="50")
+        b.pack(side="left", padx=(0, 12))
+        b, self.l_minlike = self._field(r4, "评论最低点赞", width=12,
+                                        default="0")
+        b.pack(side="left", padx=(0, 12))
+        self.l_only1 = tk.BooleanVar(value=True)
+        tk.Checkbutton(r4, text="跳过作者本人的评论", variable=self.l_only1,
+                       bg=BG2, fg=FG, selectcolor=BG3,
+                       activebackground=BG2, activeforeground=FG,
+                       font=("PingFang SC", 11)).pack(side="left")
+
+        btns = tk.Frame(f, bg=BG)
+        btns.pack(fill="x", padx=16, pady=(12, 0))
+        self.l_btn = ttk.Button(btns, text="开始获客", style="Go.TButton",
+                                command=self._go_lead)
+        self.l_btn.pack(side="left")
+        self.l_stop = ttk.Button(btns, text="停止", style="Stop.TButton",
+                                 command=self._stop, state="disabled")
+        self.l_stop.pack(side="left", padx=10)
+        ttk.Button(btns, text="导出 CSV",
+                   command=self._export).pack(side="left", padx=10)
+        tk.Label(btns, text="双击某行打开评论者主页", bg=BG, fg=FG_DIM,
+                 font=("PingFang SC", 10)).pack(side="right")
+
+        cols = [("nickname", "昵称", 130, "w"), ("ip", "IP", 70, "center"),
+                ("digg", "赞", 55, "e"), ("text", "评论内容", 360, "w"),
+                ("hit", "命中词", 90, "w"), ("time", "时间", 110, "center"),
+                ("url", "主页", 160, "w")]
+        self.tv1 = self._tree(f, cols, height=10)
+        self.tv1.bind("<Double-1>", lambda e: self._open_row(self.tv1))
+        self.log1 = self._log_area(f, height=5)
+        return f
+
+    def _go_lead(self):
+        kws = [k.strip() for k in self.l_kw.get().splitlines() if k.strip()]
+        if not kws:
+            messagebox.showwarning("提示", "请输入搜索关键词")
+            return
+        ckws = [k.strip() for k in self.l_ckw.get().splitlines() if k.strip()]
+        ips = [i.strip() for i in self.l_ip.get().splitlines() if i.strip()]
+        try:
+            pages = max(1, min(int(self.l_pages.get() or 3), 50))
+            per = max(1, min(int(self.l_count.get() or 20), 20))
+            limit = max(1, int(self.l_max.get() or 50))
+            minlike = max(0, int(self.l_minlike.get() or 0))
+        except ValueError:
+            messagebox.showerror("提示", "页数/数量要填数字")
+            return
+
+        # 先给一个立刻可见的反馈 —— 之前点了什么都不变，让人以为坏了
+        self.nb.select(0)
+        self._clear(self.tv1)
+        self.results = []
+        self.cur_log = self.log1
+        self._write_log(f"开始：{len(kws)} 个关键词，最多 {limit} 条", "ok")
+        self._show_banner(f"正在搜索「{kws[0]}」，请稍候…", "0 条")
+        self._set_status("获客中…")
+        self.count_lbl.config(text="0 条")
+        self.l_btn.config(state="disabled", text="采集中…")
+        self.l_stop.config(state="normal")
+        self.prog.start(12)
+        # 强制刷新一次，保证横幅和按钮文字立刻画出来
+        self.update()
+
+        cfg = {"kws": kws, "ckws": ckws, "ips": ips, "pages": pages,
+               "per": per, "limit": limit, "minlike": minlike,
+               "only1": self.l_only1.get(), "sort": self.l_sort.get()}
+        self.worker = Worker(self.msgq, lambda w: self._run_lead(w, cfg))
+        self.worker.start()
+
+    async def _run_lead(self, w, cfg):
+        hits = 0
+        seen = set()
+        videos_scanned = 0
+        comments_scanned = 0
+
+        async with api.Client(COOKIE_PATH) as c:
+            for kw in cfg["kws"]:
+                if self._stop_flag or hits >= cfg["limit"]:
+                    break
+                w.msgq.put(("log", f"搜索「{kw}」…", "dim"))
+                w.msgq.put(("banner", f"正在搜索「{kw}」的作品…", "准备中"))
+                try:
+                    videos, topics = await api.search_videos(c, kw, cfg["per"])
+                except api.DouyinError as e:
+                    w.msgq.put(("log", f"  搜索失败：{str(e)[:60]}", "err"))
+                    continue
+
+                if topics and cfg["pages"] > 1:
+                    ch = topics[0]
+                    w.msgq.put(("log", f"  深挖话题「{ch['name']}」",
+                                "dim"))
+                    try:
+                        more = await api.topic_videos(
+                            c, ch["ch_id"], pages=cfg["pages"],
+                            per_page=cfg["per"], delay=1.0,
+                            on_page=lambda n, g, new, t: w.msgq.put(
+                                ("log", f"    第{n}页 +{new}（累计{t}）",
+                                 "dim")))
+                        have = {v["aweme_id"] for v in videos}
+                        videos += [v for v in more
+                                   if v["aweme_id"] not in have]
+                    except api.DouyinError as e:
+                        w.msgq.put(("log", f"    话题失败：{str(e)[:50]}",
+                                    "warn"))
+
+                w.msgq.put(("log", f"  {len(videos)} 条作品，开始扫评论",
+                            "info"))
+                w.msgq.put(("banner", f"扫评论中…（{kw}）", f"{hits} 条"))
+
+                for v in videos:
+                    if self._stop_flag or hits >= cfg["limit"]:
+                        break
+                    videos_scanned += 1
+                    try:
+                        rows, _ = await api.comments(c, v["aweme_id"],
+                                                     limit=50, pages=2)
+                    except api.DouyinError:
+                        continue
+                    comments_scanned += len(rows)
+
+                    w.msgq.put(("log",
+                                f"    {v['author'][:12]}：{len(rows)} 条评论",
+                                "dim"))
+                    for cm in rows:
+                        if self._stop_flag or hits >= cfg["limit"]:
+                            break
+                        key = (cm.get("uid"), cm.get("text"))
+                        if key in seen:
+                            continue
+                        seen.add(key)
+
+                        if cfg["only1"] and cm.get("is_author"):
+                            continue
+                        if (cm.get("digg") or 0) < cfg["minlike"]:
+                            continue
+
+                        if cfg["ips"]:
+                            ipl = cm.get("ip_label") or ""
+                            if not any(ip in ipl for ip in cfg["ips"]):
+                                continue
+
+                        text = cm.get("text") or ""
+                        hit = ""
+                        if cfg["ckws"]:
+                            matched = [x for x in cfg["ckws"] if x in text]
+                            if not matched:
+                                continue
+                            hit = "、".join(matched)
+
+                        hits += 1
+                        w.msgq.put(("lead_row", {
+                            "nickname": cm.get("nickname") or "",
+                            "ip": cm.get("ip_label") or "",
+                            "digg": cm.get("digg") or 0,
+                            "text": text,
+                            "hit": hit,
+                            "time": cm.get("create") or "",
+                            "url": cm.get("user_url") or "",
+                            "uid": cm.get("uid") or "",
+                            "video": v["url"],
+                            "video_desc": v["desc"][:40],
+                        }, None))
+
+                    if hits >= cfg["limit"]:
+                        w.msgq.put(("log",
+                                    f"✓ 命中 {hits} 条，达上限停止", "ok"))
+                        break
+                    await asyncio.sleep(0.7)
+
+        w.msgq.put(("log",
+                    f"完成：扫 {videos_scanned} 条作品 / {comments_scanned} 条评论"
+                    f"，筛出 {hits} 条", "ok"))
+
+
+
+    # ================= 标签页 2：作品链接采集 =================
+    def _tab_links(self):
+        f = tk.Frame(self.nb, bg=BG)
+        card = tk.Frame(f, bg=BG2)
+        card.pack(fill="x", padx=16, pady=(14, 0))
+        inner = tk.Frame(card, bg=BG2)
+        inner.pack(fill="x", padx=16, pady=14)
+
+        # ---- 关键词批量下载 ----
+        kwrow = tk.Frame(inner, bg=BG2)
+        kwrow.pack(fill="x")
+        b, self.k_kw = self._field(
+            kwrow, "① 按关键词批量下载（填关键词，自动搜作品并下载）")
+        b.pack(side="left", fill="x", expand=True, padx=(0, 12))
+
+        kw2 = tk.Frame(inner, bg=BG2)
+        kw2.pack(fill="x", pady=(10, 0))
+        b, self.k_kw_count = self._field(kw2, "每个词搜多少条", width=12,
+                                         default="20")
+        b.pack(side="left", padx=(0, 12))
+        b, self.k_kw_pages = self._field(kw2, "深挖话题页数", width=12,
+                                         default="2")
+        b.pack(side="left", padx=(0, 12))
+        b, self.k_kw_dl = self._field(kw2, "下载前 N 个（0=全部）",
+                                      width=16, default="10")
+        b.pack(side="left", padx=(0, 12))
+        self.k_kw_btn = ttk.Button(kw2, text="搜索并下载",
+                                   command=self._go_kw_download)
+        self.k_kw_btn.pack(side="left")
+
+        tk.Frame(inner, bg=BG3, height=1).pack(fill="x", pady=12)
+
+        # ---- 或者贴链接 ----
+        tk.Label(inner, text="② 或者贴作品链接（一行一个，视频和图文都支持）",
+                 bg=BG2, fg=FG_DIM, font=("PingFang SC", 11),
+                 anchor="w").pack(fill="x")
+        self.k_links = tk.Text(inner, bg=BG3, fg=FG, relief="flat", height=5,
+                               font=("Menlo", 11), padx=10, pady=8,
+                               insertbackground=FG)
+        self.k_links.pack(fill="x", pady=(6, 10))
+
+        opt = tk.Frame(inner, bg=BG2)
+        opt.pack(fill="x")
+        self.k_comment = tk.BooleanVar(value=True)
+        self.k_download = tk.BooleanVar(value=False)
+        for text, var in (("同时采评论", self.k_comment),
+                          ("下载视频", self.k_download)):
+            tk.Checkbutton(opt, text=text, variable=var, bg=BG2, fg=FG,
+                           selectcolor=BG3, activebackground=BG2,
+                           activeforeground=FG,
+                           font=("PingFang SC", 11)).pack(side="left",
+                                                          padx=(0, 20))
+        b, self.k_dlmax = self._field(opt, "最多下载几个（0=全部）",
+                                      width=16, default="0")
+        b.pack(side="left")
+
+        # 主页链接也能贴进来 —— 自动展开成前 N 页作品再下载
+        sub = tk.Frame(inner, bg=BG2)
+        sub.pack(fill="x", pady=(10, 0))
+        self.k_expand = tk.BooleanVar(value=True)
+        tk.Checkbutton(sub, text="链接里若有主页，自动展开成前",
+                       variable=self.k_expand, bg=BG2, fg=FG,
+                       selectcolor=BG3, activebackground=BG2,
+                       activeforeground=FG,
+                       font=("PingFang SC", 11)).pack(side="left")
+        self.k_expand_pages = ttk.Entry(sub, width=5,
+                                        font=("PingFang SC", 12))
+        self.k_expand_pages.insert(0, "3")
+        self.k_expand_pages.pack(side="left", padx=4)
+        tk.Label(sub, text="页作品（每页约 18 条）", bg=BG2, fg=FG_DIM,
+                 font=("PingFang SC", 11)).pack(side="left")
+
+        btns = tk.Frame(f, bg=BG)
+        btns.pack(fill="x", padx=16, pady=(12, 0))
+        self.k_btn = ttk.Button(btns, text="开始采集", style="Go.TButton",
+                                command=self._go_links)
+        self.k_btn.pack(side="left")
+        ttk.Button(btns, text="导出 CSV",
+                   command=self._export).pack(side="left", padx=10)
+
+        cols = [("digg", "点赞", 80, "e"), ("comment", "评论", 70, "e"),
+                ("share", "转发", 70, "e"), ("collect", "收藏", 70, "e"),
+                ("author", "作者", 120, "w"), ("desc", "文案", 380, "w"),
+                ("time", "发布", 120, "center"), ("dur", "时长", 65, "center")]
+        self.tv2 = self._tree(f, cols, height=10)
+        self.tv2.bind("<Double-1>", lambda e: self._open_row(self.tv2))
+        self.log2 = self._log_area(f, height=5)
+        return f
+
+    def _go_kw_download(self):
+        """关键词 → 搜作品 → 批量下载。不采评论，纯粹为了拿视频文件。"""
+        kws = [k.strip() for k in self.k_kw.get().splitlines() if k.strip()]
+        if not kws:
+            messagebox.showwarning("提示", "请输入关键词")
+            return
+        try:
+            count = max(1, min(int(self.k_kw_count.get() or 20), 20))
+            pages = max(1, min(int(self.k_kw_pages.get() or 2), 50))
+            dlmax = max(0, int(self.k_kw_dl.get() or 0))
+        except ValueError:
+            messagebox.showerror("提示", "数量要填数字")
+            return
+
+        self._clear(self.tv2)
+        self.results = []
+        self.cur_log = self.log2
+        self._set_status("搜索并下载…")
+        self._stop_flag = False
+        self.k_kw_btn.config(state="disabled", text="处理中…")
+        self.k_btn.config(state="disabled")
+        self.prog.start(12)
+        self._show_banner(f"搜索「{kws[0]}」…", "准备中")
+        self.update()
+
+        cfg = {"kws": kws, "count": count, "pages": pages, "dlmax": dlmax,
+               "comment": self.k_comment.get()}
+        self.worker = Worker(self.msgq, lambda w: self._run_kw_download(w, cfg))
+        self.worker.start()
+
+    async def _run_kw_download(self, w, cfg):
+        found = {}
+        async with api.Client(COOKIE_PATH) as c:
+            for kw in cfg["kws"]:
+                if self._stop_flag:
+                    break
+                w.msgq.put(("log", f"搜索「{kw}」…", "info"))
+                w.msgq.put(("banner", f"搜索「{kw}」的作品…", "搜索中"))
+                try:
+                    videos, topics = await api.search_videos(c, kw,
+                                                             cfg["count"])
+                except api.DouyinError as e:
+                    w.msgq.put(("log", f"  失败：{str(e)[:60]}", "err"))
+                    continue
+
+                for v in videos:
+                    if v["aweme_id"] not in found:
+                        found[v["aweme_id"]] = v
+
+                # 深挖话题拿更多
+                if topics and cfg["pages"] > 1:
+                    for t in topics[:2]:
+                        if self._stop_flag:
+                            break
+                        try:
+                            w.msgq.put(("banner",
+                                        f"深挖话题「{t['name']}」…", "搜索中"))
+                            more = await api.topic_videos(
+                                c, t["ch_id"], pages=cfg["pages"],
+                                per_page=18, delay=0.9,
+                                on_page=lambda n, g, new, tot: w.msgq.put(
+                                    ("log", f"  第{n}页 +{new}（累计{tot}）",
+                                     "dim")))
+                            for v in more:
+                                if v["aweme_id"] not in found:
+                                    found[v["aweme_id"]] = v
+                        except api.DouyinError:
+                            continue
+
+                w.msgq.put(("log",
+                            f"  「{kw}」完成，累计 {len(found)} 条", "ok"))
+
+        vids = sorted(found.values(), key=lambda x: x.get("digg", 0),
+                      reverse=True)
+        if not vids:
+            w.msgq.put(("log", "没搜到任何作品", "warn"))
+            return
+
+        for v in vids:
+            w.msgq.put(("row2", v, None))
+
+        todo = vids if cfg["dlmax"] == 0 else vids[:cfg["dlmax"]]
+        label = "+".join(cfg["kws"])[:20]
+        sub = re.sub(r'[\\/:*?"<>|\s]+', "_", label)[:24]
+        w.msgq.put(("log",
+                    f"共搜到 {len(vids)} 条，开始下载 {len(todo)} 条", "info"))
+        try:
+            await self._download_batch(todo, label, w, subdir=sub)
+        except Exception as e:  # noqa: BLE001
+            w.msgq.put(("log", f"下载异常：{e}", "err"))
+
+    def _go_links(self):
+        raw = self.k_links.get("1.0", "end")
+        ids, users = [], []
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            m = re.search(r"/(?:video|note)/(\d{15,25})", line)
+            if m:
+                ids.append(m.group(1))
+                continue
+            m = re.search(r"/user/([A-Za-z0-9_\-]+)", line)
+            if m and self.k_expand.get():
+                users.append(m.group(1))
+                continue
+            if line.startswith("MS4wLjAB") and self.k_expand.get():
+                users.append(line)
+                continue
+            if line.isdigit() and len(line) >= 15:
+                ids.append(line)
+        if not ids and not users:
+            messagebox.showwarning("提示", "没找到作品链接或主页链接")
+            return
+        try:
+            dlmax = max(0, int(self.k_dlmax.get() or 0))
+            expand_pages = max(1, min(int(self.k_expand_pages.get() or 3), 50))
+        except ValueError:
+            dlmax, expand_pages = 0, 3
+        self._clear(self.tv2)
+        self.results = []
+        self.cur_log = self.log2
+        self._set_status("采集中…")
+        self._stop_flag = False
+        self.k_btn.config(state="disabled")
+        self.prog.start(12)
+        cfg = {"ids": ids, "users": users, "comment": self.k_comment.get(),
+               "download": self.k_download.get(), "dlmax": dlmax,
+               "expand_pages": expand_pages}
+        self.worker = Worker(self.msgq, lambda w: self._run_links(w, cfg))
+        self.worker.start()
+
+    async def _run_links(self, w, cfg):
+        ok = 0
+        collected = []
+
+        async with api.Client(COOKIE_PATH) as c:
+            # 先把主页链接展开成作品
+            for sec in cfg.get("users") or []:
+                if self._stop_flag:
+                    break
+                w.msgq.put(("banner", "展开主页链接…", "准备中"))
+                try:
+                    prof = await api.user_profile(c, sec)
+                    w.msgq.put(("log",
+                                f"主页「{prof['nickname']}」展开 "
+                                f"{cfg['expand_pages']} 页", "info"))
+                    posts = await api.user_posts(
+                        c, sec, pages=cfg["expand_pages"], per_page=18,
+                        delay=0.9,
+                        on_page=lambda n, g, new, t: w.msgq.put(
+                            ("log", f"  第{n}页 +{new}（累计{t}）", "dim")))
+                    for v in posts:
+                        collected.append(v)
+                        w.msgq.put(("row2", v, None))
+                    w.msgq.put(("log",
+                                f"  ✓ 从主页拿到 {len(posts)} 条", "ok"))
+                except api.DouyinError as e:
+                    w.msgq.put(("log", f"  主页失败：{str(e)[:60]}", "err"))
+
+            # 再逐条处理作品链接
+            for i, aid in enumerate(cfg["ids"], 1):
+                if self._stop_flag:
+                    break
+                w.msgq.put(("log", f"[{i}/{len(cfg['ids'])}] {aid}", "dim"))
+                try:
+                    v = await api.video_detail(c, aid)
+                except api.DouyinError as e:
+                    w.msgq.put(("log", f"  失败：{str(e)[:50]}", "err"))
+                    continue
+                w.msgq.put(("row2", v, None))
+                collected.append(v)
+                ok += 1
+                if cfg["comment"]:
+                    try:
+                        rows, _ = await api.comments(c, aid, limit=50, pages=1)
+                        w.msgq.put(("log", f"  评论 {len(rows)} 条", "dim"))
+                    except api.DouyinError:
+                        pass
+                await asyncio.sleep(0.7)
+
+        w.msgq.put(("log",
+                    f"完成：链接 {ok}/{len(cfg['ids'])} 条，"
+                    f"共收集 {len(collected)} 条作品", "ok"))
+
+        if cfg["download"] and collected:
+            todo = collected if cfg["dlmax"] == 0 else collected[:cfg["dlmax"]]
+            w.msgq.put(("log", f"  开始下载 {len(todo)} 个视频", "info"))
+            # 下载可能很慢，单独 try 住，别让它把整个任务带崩
+            try:
+                res = await self._download_batch(todo, "链接作品", w)
+                w.msgq.put(("log", f"  下载返回：{res}", "dim"))
+            except Exception as e:  # noqa: BLE001
+                import traceback
+                w.msgq.put(("log", f"  下载异常：{e}", "err"))
+                w.msgq.put(("log", traceback.format_exc()[-500:], "err"))
+
+    async def _dl(self, v, w, subdir=""):
+        """下载单个视频。返回 (状态, 字节数)，状态是 ok/skip/fail。"""
+        import urllib.request
+
+        out = os.path.join(OUT_DIR, "videos", subdir) if subdir else \
+            os.path.join(OUT_DIR, "videos")
+        os.makedirs(out, exist_ok=True)
+        # 文件名带上文案前 20 字，方便事后翻看
+        safe = re.sub(r'[\\/:*?"<>|\s]+', "_", (v.get("desc") or ""))[:20]
+        name = f"{v['aweme_id']}{'_' + safe if safe else ''}.mp4"
+        dest = os.path.join(out, name)
+
+        if os.path.exists(dest) and os.path.getsize(dest) > 10240:
+            return "skip", 0
+
+        url = v.get("download_url")
+        if not url:
+            return "fail", 0
+
+        # 先写 .part，成功才改名 —— 中断不会留下看起来完整的坏文件
+        tmp = dest + ".part"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        for attempt in range(3):
+            try:
+                req = urllib.request.Request(url, headers={
+                    "User-Agent": api.UA,
+                    "Referer": "https://www.douyin.com/",
+                })
+                with opener.open(req, timeout=180) as r, open(tmp, "wb") as fp:
+                    total = 0
+                    while True:
+                        chunk = r.read(1 << 16)
+                        if not chunk:
+                            break
+                        fp.write(chunk)
+                        total += len(chunk)
+                if total < 10240:
+                    raise IOError(f"只有 {total} 字节，可能被限流")
+                os.replace(tmp, dest)
+                return "ok", total
+            except Exception as e:  # noqa: BLE001
+                if os.path.exists(tmp):
+                    try:
+                        os.remove(tmp)
+                    except OSError:
+                        pass
+                if attempt == 2:
+                    w.msgq.put(("log",
+                                f"    ✗ {v.get('desc', '')[:20]}：{str(e)[:50]}",
+                                "err"))
+                    return "fail", 0
+                await asyncio.sleep(1.5 * (attempt + 1))
+        return "fail", 0
+
+    async def _download_batch(self, videos, label, w, subdir="", concurrency=3):
+        """批量下载。用顺序下载 —— gather+Semaphore 在 asyncio.run 里会卡死。"""
+        todo = [v for v in videos if v.get("download_url")]
+        if not todo:
+            w.msgq.put(("log", "  没有可下载的视频", "warn"))
+            return {"ok": 0, "skip": 0, "fail": 0}
+
+        total = len(todo)
+        done = {"ok": 0, "skip": 0, "fail": 0}
+        bytes_got = 0
+        w.msgq.put(("log", f"  开始下载 {total} 个视频", "info"))
+
+        for i, v in enumerate(todo, 1):
+            if self._stop_flag:
+                w.msgq.put(("log", "  已停止下载", "warn"))
+                break
+            try:
+                st, n = await self._dl(v, w, subdir)
+            except Exception as e:  # noqa: BLE001
+                w.msgq.put(("log", f"    ✗ {str(e)[:60]}", "err"))
+                st, n = "fail", 0
+            done[st] += 1
+            bytes_got += n
+            mb = bytes_got / 1024 / 1024
+            w.msgq.put(("banner",
+                        f"下载中 {i}/{total}（成功 {done['ok']} · "
+                        f"跳过 {done['skip']} · 失败 {done['fail']} · {mb:.0f} MB）",
+                        f"{i}/{total}"))
+            w.msgq.put(("log",
+                        f"  [{i}/{total}] {v.get('desc', '')[:24] or v['aweme_id']}"
+                        f" → {st}", "dim" if st == "skip" else "ok"))
+            # 别打太密，给抖音留点余地
+            await asyncio.sleep(0.4)
+
+        w.msgq.put(("log",
+                    f"  下载完成：成功 {done['ok']} / 跳过 {done['skip']}"
+                    f" / 失败 {done['fail']}，共 {bytes_got / 1024 / 1024:.1f} MB",
+                    "ok" if done["fail"] == 0 else "warn"))
+        return done
+
+    # ================= 标签页 3：主页作品 =================
+    def _tab_user(self):
+        f = tk.Frame(self.nb, bg=BG)
+        card = tk.Frame(f, bg=BG2)
+        card.pack(fill="x", padx=16, pady=(14, 0))
+        inner = tk.Frame(card, bg=BG2)
+        inner.pack(fill="x", padx=16, pady=14)
+
+        r = tk.Frame(inner, bg=BG2)
+        r.pack(fill="x")
+        b, self.u_input = self._field(r, "主页链接 / sec_uid / 抖音号")
+        b.pack(side="left", fill="x", expand=True, padx=(0, 12))
+        b, self.u_pages = self._field(r, "页数", width=8, default="5")
+        b.pack(side="left", padx=(0, 12))
+        b, self.u_dlmax = self._field(r, "最多下载几个", width=12,
+                                      default="0")
+        b.pack(side="left")
+
+        opt = tk.Frame(inner, bg=BG2)
+        opt.pack(fill="x", pady=(10, 0))
+        self.u_download = tk.BooleanVar(value=False)
+        tk.Checkbutton(opt, text="同时下载视频（无水印）",
+                       variable=self.u_download, bg=BG2, fg=FG,
+                       selectcolor=BG3, activebackground=BG2,
+                       activeforeground=FG,
+                       font=("PingFang SC", 11)).pack(side="left")
+        tk.Label(opt, text="　「最多下载几个」填 0 = 全部",
+                 bg=BG2, fg=FG_DIM,
+                 font=("PingFang SC", 10)).pack(side="left")
+
+        btns = tk.Frame(f, bg=BG)
+        btns.pack(fill="x", padx=16, pady=(12, 0))
+        self.u_btn = ttk.Button(btns, text="开始采集", style="Go.TButton",
+                                command=self._go_user)
+        self.u_btn.pack(side="left")
+        ttk.Button(btns, text="导出 CSV",
+                   command=self._export).pack(side="left", padx=10)
+
+        self.u_info = tk.Label(f, text="", bg=BG, fg=FG, anchor="w",
+                               font=("PingFang SC", 12))
+        self.u_info.pack(fill="x", padx=18, pady=(10, 0))
+
+        cols = [("digg", "点赞", 80, "e"), ("comment", "评论", 70, "e"),
+                ("share", "转发", 70, "e"), ("desc", "文案", 460, "w"),
+                ("time", "发布", 120, "center"), ("dur", "时长", 65, "center")]
+        self.tv3 = self._tree(f, cols, height=9)
+        self.tv3.bind("<Double-1>", lambda e: self._open_row(self.tv3))
+        self.log3 = self._log_area(f, height=5)
+        return f
+
+    def _go_user(self):
+        target = self.u_input.get().strip()
+        if not target:
+            messagebox.showwarning("提示", "请输入主页链接")
+            return
+        try:
+            pages = max(1, min(int(self.u_pages.get() or 5), 200))
+            dlmax = max(0, int(self.u_dlmax.get() or 0))
+        except ValueError:
+            pages, dlmax = 5, 0
+        self._clear(self.tv3)
+        self.results = []
+        self.cur_log = self.log3
+        self.u_info.config(text="")
+        self._set_status("采集中…")
+        self._stop_flag = False
+        self.u_btn.config(state="disabled")
+        self.prog.start(12)
+        cfg = {"target": target, "pages": pages,
+               "download": self.u_download.get(), "dlmax": dlmax}
+        self.worker = Worker(self.msgq, lambda w: self._run_user(w, cfg))
+        self.worker.start()
+
+    async def _run_user(self, w, cfg):
+        target, pages = cfg["target"], cfg["pages"]
+        sec = None
+        m = re.search(r"/user/([A-Za-z0-9_\-]+)", target)
+        if m:
+            sec = m.group(1)
+        elif target.startswith("MS4wLjAB"):
+            sec = target
+
+        async with api.Client(COOKIE_PATH) as c:
+            if not sec:
+                w.msgq.put(("log", f"搜索定位「{target}」…", "dim"))
+                vids, _ = await api.search_videos(c, target, 20)
+                from collections import Counter
+                cands = Counter((v["author"], v["sec_uid"])
+                                for v in vids if v["sec_uid"])
+                if not cands:
+                    w.msgq.put(("log", "没找到这个作者", "err"))
+                    return
+                (name, sec), _ = cands.most_common(1)[0]
+                w.msgq.put(("log", f"定位到 {name}", "ok"))
+
+            prof = await api.user_profile(c, sec)
+            w.msgq.put(("uinfo",
+                        f"{prof['nickname']}　粉丝 {api.human(prof['follower'])}"
+                        f"　作品 {prof['aweme_count']}", None))
+            posts = await api.user_posts(
+                c, sec, pages=pages, per_page=18, delay=1.0,
+                on_page=lambda n, g, new, t: w.msgq.put(
+                    ("log", f"  第{n}页 +{new}（累计{t}）", "dim")))
+        posts.sort(key=lambda x: x["digg"], reverse=True)
+        for v in posts:
+            w.msgq.put(("row3", v, None))
+        w.msgq.put(("log", f"✓ {len(posts)} 条作品", "ok"))
+
+        if cfg["download"] and posts:
+            todo = posts if cfg["dlmax"] == 0 else posts[:cfg["dlmax"]]
+            w.msgq.put(("log",
+                        f"  开始下载 {len(todo)} 个视频"
+                        f"（作者共 {len(posts)} 条）", "info"))
+            await self._download_batch(
+                todo, prof["nickname"] or "作者", w,
+                subdir=re.sub(r'[\\/:*?"<>|\s]+', "_",
+                              prof["nickname"] or sec)[:24])
+
+    # ================= 标签页 4：AI 热点分析 =================
+    def _tab_ai(self):
+        f = tk.Frame(self.nb, bg=BG)
+
+        card = tk.Frame(f, bg=BG2)
+        card.pack(fill="x", padx=16, pady=(14, 0))
+        inner = tk.Frame(card, bg=BG2)
+        inner.pack(fill="x", padx=16, pady=14)
+
+        r1 = tk.Frame(inner, bg=BG2)
+        r1.pack(fill="x")
+        b, self.ai_kw = self._field(
+            r1, "赛道关键词 —— 填你要做的赛道，例如「露营」「租房」「考研」")
+        b.pack(side="left", fill="x", expand=True, padx=(0, 12))
+
+        r2 = tk.Frame(inner, bg=BG2)
+        r2.pack(fill="x", pady=(10, 0))
+        b, self.ai_videos = self._field(r2, "采多少条视频", width=10,
+                                        default="20")
+        b.pack(side="left", padx=(0, 12))
+        b, self.ai_comments = self._field(r2, "每条视频采多少评论",
+                                          width=14, default="10")
+        b.pack(side="left", padx=(0, 12))
+        b, self.ai_model = self._combo(
+            r2, "分析模型", ["自动（用设置里的）", "deepseek-chat",
+                             "deepseek-reasoner"], default="自动（用设置里的）")
+        b.pack(side="left")
+
+        btns = tk.Frame(f, bg=BG)
+        btns.pack(fill="x", padx=16, pady=(12, 0))
+        self.ai_btn = ttk.Button(btns, text="拆解爆款", style="Go.TButton",
+                                 command=self._go_ai)
+        self.ai_btn.pack(side="left")
+        ttk.Button(btns, text="AI 设置",
+                   command=self._open_ai_settings).pack(side="left", padx=10)
+        ttk.Button(btns, text="保存结果",
+                   command=self._save_ai).pack(side="left")
+        self.ai_cfg_lbl = tk.Label(btns, text="", bg=BG, fg=FG_DIM,
+                                   font=("PingFang SC", 10))
+        self.ai_cfg_lbl.pack(side="right")
+        self._refresh_ai_label()
+
+        wrap = tk.Frame(f, bg=BG)
+        wrap.pack(fill="both", expand=True, padx=16, pady=(10, 12))
+        self.ai_out = tk.Text(wrap, bg=BG2, fg=FG, relief="flat", wrap="word",
+                              font=("PingFang SC", 12), padx=16, pady=12,
+                              insertbackground=FG, state="disabled")
+        sb = tk.Scrollbar(wrap, command=self.ai_out.yview, bg=BG2,
+                          troughcolor=BG2, borderwidth=0, width=10)
+        self.ai_out.config(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.ai_out.pack(side="left", fill="both", expand=True)
+        for tag, cfg in (("h1", {"font": ("PingFang SC", 15, "bold"),
+                                 "foreground": ACCENT, "spacing1": 10,
+                                 "spacing3": 4}),
+                         ("h2", {"font": ("PingFang SC", 13, "bold"),
+                                 "foreground": "#8ec6ff", "spacing1": 8}),
+                         ("body", {"font": ("PingFang SC", 12)}),
+                         ("dim", {"foreground": FG_DIM})):
+            self.ai_out.tag_config(tag, **cfg)
+        return f
+
+    def _refresh_ai_label(self):
+        cfg = llm.resolve_config()
+        ok = "✓" if cfg["api_key"] else "✗ 未配置 key"
+        self.ai_cfg_lbl.config(
+            text=f"{ok}　{cfg['model']} @ {cfg['base_url'].replace('https://', '')}")
+
+    def _go_ai(self):
+        kws = [k.strip() for k in self.ai_kw.get().splitlines() if k.strip()]
+        if not kws:
+            messagebox.showwarning("提示", "请输入关键词")
+            return
+        cfg = llm.resolve_config()
+        if not cfg["api_key"]:
+            if messagebox.askyesno("还没配置 AI",
+                                   "没有检测到 API key。现在去设置？"):
+                self._open_ai_settings()
+            return
+        try:
+            nv = max(1, min(int(self.ai_videos.get() or 20), 50))
+            nc = max(0, min(int(self.ai_comments.get() or 10), 50))
+        except ValueError:
+            messagebox.showerror("提示", "数量要填数字")
+            return
+
+        model = self.ai_model.get()
+        model = None if model.startswith("自动") else model
+
+        self.ai_out.config(state="normal")
+        self.ai_out.delete("1.0", "end")
+        self.ai_out.insert("end",
+                           f"正在采集「{kws[0]}」的爆款视频与评论…\n", "dim")
+        self.ai_out.config(state="disabled")
+
+        self.ai_btn.config(state="disabled", text="拆解中…")
+        self._show_banner(f"拆解「{kws[0]}」—— 正在采集爆款样本…", "")
+        self._set_status("爆款拆解中…")
+        self.prog.start(12)
+        self.update()
+        self.worker = Worker(self.msgq,
+                             lambda w: self._run_ai(w, kws, nv, nc, model))
+        self.worker.start()
+
+    async def _run_ai(self, w, kws, nv, nc, model):
+        all_text = []
+        for kw in kws:
+            w.msgq.put(("log", f"【{kw}】开始采集", "ok"))
+            w.msgq.put(("banner", f"第 1 步 / 3：采集「{kw}」赛道的视频", "采集中"))
+            w.msgq.put(("btn", ("ai_btn", "① 采集视频…"), None))
+
+            async with api.Client(COOKIE_PATH) as c:
+                try:
+                    videos, topics = await api.search_videos(c, kw, min(nv, 20))
+                except api.DouyinError as e:
+                    w.msgq.put(("log", f"  搜索失败：{str(e)[:60]}", "err"))
+                    continue
+
+                # 话题深挖：一个话题不够，挖前几个，样本才有代表性。
+                # 拆解爆款最怕样本太窄 —— 只挖一个话题会把这个话题的打法
+                # 当成整个赛道的打法。
+                if topics:
+                    for t in topics[:3]:
+                        if len(videos) >= nv:
+                            break
+                        try:
+                            more = await api.topic_videos(
+                                c, t["ch_id"], pages=2, per_page=18,
+                                delay=0.9)
+                            have = {v["aweme_id"] for v in videos}
+                            videos += [v for v in more
+                                       if v["aweme_id"] not in have]
+                            w.msgq.put(("log",
+                                        f"  话题「{t['name']}」+{len(more)} 条",
+                                        "dim"))
+                        except api.DouyinError:
+                            continue
+                videos = sorted(videos, key=lambda v: v.get("digg", 0),
+                                reverse=True)[:nv]
+                w.msgq.put(("log", f"  拿到 {len(videos)} 条视频", "dim"))
+                w.msgq.put(("banner", f"第 2 步 / 3：采集「{kw}」的评论", "采集中"))
+                w.msgq.put(("btn", ("ai_btn", "② 采集评论…"), None))
+
+                cmts = {}
+                if nc > 0:
+                    for i, v in enumerate(videos[:10], 1):
+                        try:
+                            rows, _ = await api.comments(
+                                c, v["aweme_id"], limit=min(nc, 50), pages=1)
+                            if rows:
+                                cmts[v["aweme_id"]] = {
+                                    "author": v["author"],
+                                    "desc": v["desc"],
+                                    "comments": rows,
+                                }
+                        except api.DouyinError:
+                            pass
+                        if i % 3 == 0:
+                            w.msgq.put(("banner",
+                                        f"第 2 步 / 3：评论采集中（已扫 {i} 条视频）",
+                                        "采集中"))
+                        await asyncio.sleep(0.5)
+
+                hot = []
+                try:
+                    hot, _ = await api.hot_list(c, 15)
+                except api.DouyinError:
+                    pass
+
+            w.msgq.put(("log", f"  评论样本 {len(cmts)} 组", "dim"))
+            w.msgq.put(("banner",
+                        f"第 3 步 / 3：拆解「{kw}」的爆款打法（约 30-60 秒）",
+                        "分析中"))
+            w.msgq.put(("btn", ("ai_btn", "③ AI 拆解中…"), None))
+
+            try:
+                text = llm.analyze_viral(kw, videos, cmts, hot, model=model)
+            except llm.LLMError as e:
+                w.msgq.put(("log", f"  模型调用失败：{str(e)[:120]}", "err"))
+                all_text.append(f"# {kw}\n\n模型调用失败：{e}\n")
+                continue
+
+            all_text.append(f"# {kw}\n\n{text}\n")
+            w.msgq.put(("log", f"  ✓ 拆解完成", "ok"))
+
+        w.msgq.put(("ai_text", "\n\n---\n\n".join(all_text), None))
+        w.msgq.put(("banner", "拆解完成 —— 可点「保存结果」导出", "完成"))
+
+    def _render_ai(self, text):
+        self.ai_out.config(state="normal")
+        self.ai_out.delete("1.0", "end")
+        for line in text.splitlines():
+            if line.startswith("# "):
+                self.ai_out.insert("end", line[2:] + "\n", "h1")
+            elif line.startswith("## "):
+                self.ai_out.insert("end", line[3:] + "\n", "h2")
+            elif line.startswith("- "):
+                self.ai_out.insert("end", "  • " + line[2:] + "\n", "body")
+            else:
+                self.ai_out.insert("end", line + "\n", "body")
+        self.ai_out.config(state="disabled")
+        self.ai_out.see("1.0")
+
+    def _save_ai(self):
+        text = self.ai_out.get("1.0", "end").strip()
+        if not text:
+            messagebox.showinfo("提示", "还没有分析结果")
+            return
+        path = filedialog.asksaveasfilename(
+            defaultextension=".md", initialfile="viral_breakdown.md",
+            filetypes=[("Markdown", "*.md"), ("文本", "*.txt")],
+            title="保存拆解结果")
+        if not path:
+            return
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        messagebox.showinfo("完成", f"已保存\n{path}")
+
+    def _open_ai_settings(self):
+        win = tk.Toplevel(self)
+        win.title("AI 设置")
+        win.geometry("640x420")
+        win.configure(bg=BG)
+        win.transient(self)
+
+        cfg = llm.resolve_config()
+
+        tk.Label(win, text="AI 接口设置", bg=BG, fg=FG,
+                 font=("PingFang SC", 15, "bold")).pack(anchor="w", padx=24,
+                                                        pady=(20, 4))
+        tk.Label(win, text="默认 DeepSeek。换别的服务就改 base_url，"
+                           "只要兼容 /chat/completions 都行。",
+                 bg=BG, fg=FG_DIM, font=("PingFang SC", 11),
+                 justify="left").pack(anchor="w", padx=24)
+
+        form = tk.Frame(win, bg=BG)
+        form.pack(fill="x", padx=24, pady=(14, 0))
+
+        b, e_base = self._field(form, "接口地址 base_url")
+        b.pack(fill="x", pady=(0, 10))
+        e_base.delete(0, "end")
+        e_base.insert(0, cfg["base_url"])
+
+        b, e_model = self._field(form, "模型名 model")
+        b.pack(fill="x", pady=(0, 10))
+        e_model.delete(0, "end")
+        e_model.insert(0, cfg["model"])
+
+        b, e_key = self._field(form, "API Key（留空=保持原值）")
+        b.pack(fill="x")
+        e_key.config(show="•")
+
+        msg = tk.Label(win, text="", bg=BG, fg=FG_DIM,
+                       font=("PingFang SC", 11))
+        msg.pack(anchor="w", padx=24, pady=(10, 0))
+
+        def save():
+            base = e_base.get().strip().rstrip("/")
+            model = e_model.get().strip()
+            key = e_key.get().strip()
+            if not base or not model:
+                msg.config(text="地址和模型名不能为空", fg=ERR)
+                return
+            lines = [f"DOUYIN_LLM_BASE_URL={base}",
+                     f"DOUYIN_LLM_MODEL={model}"]
+            if key:
+                # 用户填的是新 key 就写进去；留空则沿用已有的
+                lines.append(f"DEEPSEEK_API_KEY={key}")
+            else:
+                old = llm.resolve_config()["api_key"]
+                if old:
+                    lines.append(f"DEEPSEEK_API_KEY={old}")
+
+            path = os.path.join(HOME, ".env")
+            os.makedirs(HOME, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("# douyin-insight AI 配置\n")
+                f.write("\n".join(lines) + "\n")
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+
+            # 立刻生效
+            for ln in lines:
+                k, _, v = ln.partition("=")
+                os.environ[k] = v
+            self._refresh_ai_label()
+            msg.config(text="✓ 已保存", fg=OK)
+            win.after(700, win.destroy)
+
+        def test():
+            base = e_base.get().strip().rstrip("/")
+            model = e_model.get().strip()
+            key = e_key.get().strip() or llm.resolve_config()["api_key"]
+            if not key:
+                msg.config(text="没有 key，测不了", fg=ERR)
+                return
+            msg.config(text="测试中…", fg=WARN)
+            win.update()
+
+            def job():
+                try:
+                    r = llm.chat([{"role": "user", "content": "只回复两个字：可用"}],
+                                 api_key=key, base_url=base, model=model,
+                                 max_tokens=20, timeout=30)
+                    win.after(0, lambda: msg.config(text=f"✓ 通了：{r[:20]}", fg=OK))
+                except llm.LLMError as e:
+                    win.after(0, lambda: msg.config(
+                        text=f"✗ {str(e)[:100]}", fg=ERR))
+
+            threading.Thread(target=job, daemon=True).start()
+
+        btns = tk.Frame(win, bg=BG)
+        btns.pack(fill="x", padx=24, pady=(16, 20))
+        ttk.Button(btns, text="保存", style="Go.TButton",
+                   command=save).pack(side="left")
+        ttk.Button(btns, text="测试连接", command=test).pack(side="left",
+                                                            padx=10)
+        ttk.Button(btns, text="取消", command=win.destroy).pack(side="left")
+
+    # ================= 标签页 5：链接转换 =================
+    def _tab_convert(self):
+        f = tk.Frame(self.nb, bg=BG)
+        card = tk.Frame(f, bg=BG2)
+        card.pack(fill="x", padx=16, pady=(14, 0))
+        inner = tk.Frame(card, bg=BG2)
+        inner.pack(fill="x", padx=16, pady=14)
+
+        b, self.v_in = self._field(inner,
+                                   "粘贴主页链接 / 作品链接 / sec_uid / ID")
+        b.pack(fill="x")
+        ttk.Button(inner, text="转换", style="Go.TButton",
+                   command=self._go_convert).pack(anchor="w", pady=(10, 0))
+
+        self.v_out = tk.Text(f, bg=BG2, fg=FG, relief="flat", height=12,
+                             font=("Menlo", 12), padx=14, pady=12,
+                             insertbackground=FG, state="disabled")
+        self.v_out.pack(fill="both", expand=True, padx=16, pady=14)
+        return f
+
+    def _go_convert(self):
+        t = self.v_in.get().strip()
+        out = []
+        if not t:
+            return
+        m = re.search(r"/user/([A-Za-z0-9_\-]+)", t)
+        if m:
+            out = [("sec_uid", m.group(1)),
+                   ("主页链接", f"https://www.douyin.com/user/{m.group(1)}")]
+        else:
+            m = re.search(r"/(?:video|note)/(\d{15,25})", t)
+            if m:
+                out = [("aweme_id", m.group(1)),
+                       ("作品链接", f"https://www.douyin.com/video/{m.group(1)}")]
+            elif t.startswith("MS4wLjAB"):
+                out = [("sec_uid", t),
+                       ("主页链接", f"https://www.douyin.com/user/{t}")]
+            elif t.isdigit() and len(t) >= 15:
+                out = [("aweme_id", t),
+                       ("作品链接", f"https://www.douyin.com/video/{t}")]
+        self.v_out.config(state="normal")
+        self.v_out.delete("1.0", "end")
+        if out:
+            for k, v in out:
+                self.v_out.insert("end", f"{k}:\n{v}\n\n")
+            self._set_status("转换完成")
+        else:
+            self.v_out.insert("end", "认不出。请给主页链接、作品链接、sec_uid 或 ID。")
+        self.v_out.config(state="disabled")
+
+    # ================= 消息泵 =================
+    def _pump(self):
+        try:
+            while True:
+                kind, payload, level = self.msgq.get_nowait()
+                if kind == "log":
+                    self._write_log(payload, level or "info")
+                elif kind == "lead_row":
+                    self._add_lead(payload)
+                elif kind == "row2":
+                    self._add_video(self.tv2, payload)
+                elif kind == "row3":
+                    self._add_video(self.tv3, payload)
+                elif kind == "banner":
+                    self._show_banner(payload[0], payload[1])
+                elif kind == "uinfo":
+                    self.u_info.config(text=payload)
+                elif kind == "btn":
+                    name, label = payload
+                    wdg = getattr(self, name, None)
+                    if wdg:
+                        wdg.config(text=label)
+                elif kind == "ai_text":
+                    if payload:
+                        self._render_ai(payload)
+                elif kind == "done":
+                    self._finish()
+        except queue.Empty:
+            pass
+        self.after(80, self._pump)
+
+    def _add_lead(self, r):
+        self.tv1.insert("", "end", values=(
+            r["nickname"], r["ip"], f"{r['digg']:,}", r["text"][:70],
+            r["hit"], r["time"], r["url"]), tags=(r["url"],))
+        self.tv1.see(self.tv1.get_children()[-1])
+        self.results.append(r)
+        n = len(self.results)
+        self.count_lbl.config(text=f"命中 {n} 条")
+        self._show_banner(f"采集中…已命中 {n} 条", f"{n} 条")
+
+    def _add_video(self, tv, v):
+        tv.insert("", "end", values=(
+            f"{v['digg']:,}", f"{v['comment']:,}", f"{v['share']:,}",
+            f"{v['collect']:,}", v["author"], v["desc"][:60],
+            v.get("create_time") or "",
+            api.human_dur(v["duration_ms"])), tags=(v.get("url", ""),))
+        self.results.append(v)
+        self.count_lbl.config(text=f"{len(self.results)} 条")
+
+    def _finish(self):
+        self.prog.stop()
+        n = len(self.results)
+        if n:
+            self._show_banner(f"完成 —— 命中 {n} 条，已保存到输出目录", f"{n} 条")
+        else:
+            self._show_banner("完成，但没有符合筛选条件的记录", "0 条")
+        self._set_status("完成")
+        for name, label in (("l_btn", "开始获客"), ("k_btn", "开始采集"),
+                            ("u_btn", "开始采集"), ("ai_btn", "拆解爆款"),
+                            ("k_kw_btn", "搜索并下载")):
+            w = getattr(self, name, None)
+            if w:
+                w.config(state="normal", text=label)
+        self.l_stop.config(state="disabled")
+        self._auto_save()
+
+    def _auto_save(self):
+        if not self.results:
+            return
+        os.makedirs(OUT_DIR, exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        path = os.path.join(OUT_DIR, f"result_{stamp}.csv")
+        fields = list(self.results[0].keys())
+        with open(path, "w", newline="", encoding="utf-8-sig") as f:
+            wr = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+            wr.writeheader()
+            wr.writerows(self.results)
+        self._write_log(f"已自动保存 {path}", "ok")
+
+    def _clear(self, tv):
+        for i in tv.get_children():
+            tv.delete(i)
+
+    def _open_row(self, tv):
+        sel = tv.selection()
+        if not sel:
+            return
+        tags = tv.item(sel[0], "tags")
+        if tags and tags[0]:
+            import webbrowser
+            webbrowser.open(tags[0])
+
+    def _export(self):
+        if not self.results:
+            messagebox.showinfo("提示", "还没有数据")
+            return
+        path = filedialog.asksaveasfilename(
+            defaultextension=".csv", initialfile="result.csv",
+            filetypes=[("CSV", "*.csv")], title="导出 CSV")
+        if not path:
+            return
+        fields = list(self.results[0].keys())
+        with open(path, "w", newline="", encoding="utf-8-sig") as f:
+            wr = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+            wr.writeheader()
+            wr.writerows(self.results)
+        messagebox.showinfo("完成", f"已导出\n{path}")
+
+    def _stop(self):
+        self._stop_flag = True
+        self._write_log("正在停止…", "warn")
+
+    def _set_status(self, t):
+        self.status.config(text=t)
+
+    def _open_output(self):
+        os.makedirs(OUT_DIR, exist_ok=True)
+        import subprocess
+        subprocess.Popen(["open", OUT_DIR])
+
+    def _open_login(self):
+        win = tk.Toplevel(self)
+        win.title("设置登录")
+        win.geometry("760x480")
+        win.configure(bg=BG)
+        win.transient(self)
+
+        tk.Label(win, text="粘贴抖音 cookie", bg=BG, fg=FG,
+                 font=("PingFang SC", 14, "bold")).pack(anchor="w", padx=22,
+                                                        pady=(20, 6))
+        tk.Label(win, text=("1. 浏览器打开 douyin.com 登录\n"
+                            "2. F12 → Network → 刷新\n"
+                            "3. 点第一个 www.douyin.com 请求，"
+                            "复制 Request Headers 里的 Cookie 整行\n"
+                            "4. 粘到下面"),
+                 bg=BG, fg=FG_DIM, justify="left",
+                 font=("PingFang SC", 11)).pack(anchor="w", padx=22)
+
+        txt = tk.Text(win, bg=BG2, fg=FG, relief="flat", height=12,
+                      font=("Menlo", 10), padx=12, pady=10,
+                      insertbackground=FG)
+        txt.pack(fill="both", expand=True, padx=22, pady=(10, 6))
+
+        msg = tk.Label(win, text="", bg=BG, fg=FG_DIM,
+                       font=("PingFang SC", 11))
+        msg.pack(anchor="w", padx=22)
+
+        def do_save():
+            raw = txt.get("1.0", "end").strip()
+            if not raw:
+                msg.config(text="粘点东西进来", fg=ERR)
+                return
+            import login as lm
+            items = lm.parse_cookie_string(raw)
+            if not items:
+                msg.config(text="没解析出 cookie", fg=ERR)
+                return
+            msg.config(text=f"解析到 {len(items)} 个，验证中…", fg=WARN)
+            win.update()
+
+            def job():
+                okk, text = lm.verify(items)
+                if okk:
+                    lm.save(items, COOKIE_PATH)
+                win.after(0, lambda: done(okk, text))
+
+            def done(okk, text):
+                if okk:
+                    msg.config(text="✓ " + text, fg=OK)
+                    self._refresh_cookie()
+                    win.after(900, win.destroy)
+                else:
+                    msg.config(text="✗ " + text, fg=ERR)
+
+            threading.Thread(target=job, daemon=True).start()
+
+        btns = tk.Frame(win, bg=BG)
+        btns.pack(fill="x", padx=22, pady=(8, 18))
+        ttk.Button(btns, text="验证并保存", style="Go.TButton",
+                   command=do_save).pack(side="left")
+        ttk.Button(btns, text="取消",
+                   command=win.destroy).pack(side="left", padx=10)
+
+
+def main():
+    app = App()
+    # 双击启动时终端窗口会抢焦点，把界面提到最前
+    app.lift()
+    app.attributes("-topmost", True)
+    app.after(800, lambda: app.attributes("-topmost", False))
+    app.focus_force()
+    app.mainloop()
+
+
+if __name__ == "__main__":
+    main()
