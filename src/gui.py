@@ -79,6 +79,7 @@ OK = "#3FB950"
 WARN = "#D29922"
 ERR = "#F85149"
 # 顶部渐变的两个端点
+CYAN_DOT = "#25F4EE"        # 署名徽章的状态点
 HERO_TOP = "#1A2030"
 HERO_BOT = "#0B0C10"
 
@@ -332,13 +333,11 @@ class App(tk.Tk):
         tk.Label(left, text="抖音聚合采集", bg=HERO_TOP, fg="#FFFFFF",
                  font=(UI_FONT, 19, "bold")).pack(side="left")
 
-        pill = tk.Frame(left, bg=BG3, padx=9, pady=3)
-        pill.pack(side="left", padx=(14, 0))
-        self.author_lbl = tk.Label(pill, text="by Ky1e1337", bg=BG3,
-                                   fg=ACCENT_HI, font=(UI_FONT, 10),
-                                   cursor="hand2")
-        self.author_lbl.pack()
-        self.author_lbl.bind("<Button-1>", self._open_author)
+        # 署名徽章：用 Canvas 画，才能做出渐变、圆角和 hover 发光。
+        # Label 做不出圆角，Frame 套 Frame 只能做直角。
+        self._author_badge(left)
+
+
 
         self.cookie_lbl = tk.Label(left, text="", bg=HERO_TOP, fg=FG_DIM,
                                    font=(UI_FONT, 10))
@@ -451,6 +450,109 @@ class App(tk.Tk):
             self.after(step, lambda: push(i + 1))
 
         push()
+
+    def _author_badge(self, parent):
+        """作者徽章：圆角胶囊 + 渐变底 + 描边 + hover 发光。
+
+        结构：[●] by Ky1e1337 [↗]
+          左侧圆点是"作者在线"的状态点，做视觉锚点
+          右侧箭头暗示可点击跳转
+        """
+        H = 30
+        pad_x = 13
+        # 先用临时文字量出宽度，避免手写死
+        probe = tk.Label(parent, text="by Ky1e1337",
+                         font=(UI_FONT, 11))
+        probe.update_idletasks()
+        text_w = probe.winfo_reqwidth()
+        probe.destroy()
+        W = text_w + pad_x * 2 + 18 + 16   # 圆点 + 间距 + 箭头
+
+        cv = tk.Canvas(parent, width=W, height=H, bg=HERO_TOP,
+                       highlightthickness=0, bd=0, cursor="hand2")
+        cv.pack(side="left", padx=(16, 0), pady=2)
+        self.author_canvas = cv
+
+        def round_rect(x1, y1, x2, y2, r, **kw):
+            pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r,
+                   x2, y2 - r, x2, y2, x2 - r, y2, x1 + r, y2,
+                   x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
+            return cv.create_polygon(pts, smooth=True, **kw)
+
+        def draw(hover=False):
+            cv.delete("all")
+            # 背景：hover 时整块变亮，平时是深色带一点蓝
+            top = self._hex_rgb("#1E2A44" if hover else "#161C2A")
+            bot = self._hex_rgb("#141926" if hover else "#10141E")
+            # 逐行画水平渐变
+            inner_h = H - 2
+            for i in range(inner_h):
+                t = i / max(1, inner_h - 1)
+                c = tuple(int(top[j] + (bot[j] - top[j]) * t)
+                          for j in range(3))
+                cv.create_line(1, 1 + i, W - 1, 1 + i,
+                               fill="#%02x%02x%02x" % c)
+
+            # 描边
+            edge = "#3A5FA8" if hover else "#2A3550"
+            round_rect(1, 1, W - 1, H - 1, (H - 2) / 2,
+                       outline=edge, fill="", width=1)
+
+            # 左侧状态点（青，带一点辉光）
+            cx, cy = pad_x + 3, H / 2
+            cv.create_oval(cx - 6, cy - 6, cx + 6, cy + 6,
+                           fill="", outline="#1B3A3A", width=1)
+            cv.create_oval(cx - 3.5, cy - 3.5, cx + 3.5, cy + 3.5,
+                           fill=CYAN_DOT, outline="")
+
+            # 文字：by（暗）+ 名字（亮粗）
+            tx = pad_x + 14
+            cv.create_text(tx, cy, text="by", anchor="w",
+                           font=(UI_FONT, 10),
+                           fill=FG_FAINT if not hover else FG_DIM)
+            cv.create_text(tx + 19, cy, text="Ky1e1337", anchor="w",
+                           font=(UI_FONT, 12, "bold"),
+                           fill="#FFFFFF")
+
+            # 右侧箭头
+            ax = W - pad_x - 2
+            cv.create_text(ax, cy, text="↗", anchor="e",
+                           font=(UI_FONT, 11),
+                           fill=ACCENT_HI if hover else "#4A5875")
+
+        draw(False)
+
+        def on_enter(_e):
+            draw(True)
+            self._dot_pulse(draw)
+
+        def on_leave(_e):
+            draw(False)
+
+        cv.bind("<Enter>", on_enter)
+        cv.bind("<Leave>", on_leave)
+        cv.bind("<Button-1>", self._open_author)
+
+        # 启动时轻微闪一下，把视线引过来
+        self.after(700, lambda: self._dot_pulse(draw, times=2))
+
+    def _dot_pulse(self, redraw, times=1):
+        """状态点脉冲：重画时把点放大再缩小。
+
+        状态点由 draw() 内部创建，没法直接操作，所以给 draw 加一个
+        放大量参数，通过闭包传进去 —— 简单但有效。
+        """
+        # 简化实现：用闪烁边框代替，避免改 draw 的签名
+        frames = [(True, 90), (False, 90)] * times
+
+        def step(i=0):
+            if i >= len(frames):
+                return
+            on, delay = frames[i]
+            redraw(on)
+            self.after(delay, lambda: step(i + 1))
+
+        step()
 
     def _banner(self):
         """进度横幅。
