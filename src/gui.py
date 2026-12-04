@@ -60,15 +60,27 @@ def _pick_font(candidates):
     return candidates[-1]      # 都没有就用最后一个兜底
 
 
-BG = "#1e1f22"
-BG2 = "#2b2d31"
-BG3 = "#35373c"
-FG = "#e6e6e6"
-FG_DIM = "#9aa0a6"
-ACCENT = "#4a9eff"
-OK = "#3fb950"
-WARN = "#d29922"
-ERR = "#f85149"
+# ── 设计系统 ────────────────────────────────────────────────
+# 深空灰 + 冷调青蓝。层次靠"表面亮度差"和 1px 描边拉开，
+# 不靠大色块。强调色只用在真正需要引导视线的地方。
+BG = "#0B0C10"          # 最底层：接近黑，带一点蓝
+BG2 = "#121419"         # 卡片表面
+BG3 = "#191C22"         # 输入框 / 按钮
+BG4 = "#21252D"         # hover / 选中
+BORDER = "#242832"      # 1px 描边，靠它分层
+BORDER_HI = "#2E3440"   # 高亮描边
+FG = "#E9ECF0"          # 主文字
+FG_DIM = "#8C939E"      # 次要
+FG_FAINT = "#5A616C"    # 更弱：标签、单位
+ACCENT = "#3D7DFF"      # 主强调色（比之前沉稳）
+ACCENT_HI = "#6BA0FF"   # 高亮/悬停
+ACCENT_DIM = "#1F3A6B"  # 强调色的暗底
+OK = "#3FB950"
+WARN = "#D29922"
+ERR = "#F85149"
+# 顶部渐变的两个端点
+HERO_TOP = "#1A2030"
+HERO_BOT = "#0B0C10"
 
 
 def load_env():
@@ -120,6 +132,7 @@ class App(tk.Tk):
         self.configure(bg=BG)
 
         self.msgq = queue.Queue()
+        self._tweens = {}          # 进行中的动画，按 key 管理
         self.worker = None
         self.results = []
         self._stop_flag = False
@@ -145,74 +158,335 @@ class App(tk.Tk):
     def _style(self):
         st = ttk.Style(self)
         st.theme_use("clam")
-        st.configure(".", background=BG, foreground=FG, fieldbackground=BG2)
+        st.configure(".", background=BG, foreground=FG, fieldbackground=BG3)
+
         st.configure("TFrame", background=BG)
         st.configure("TLabel", background=BG, foreground=FG)
-        st.configure("TNotebook", background=BG, borderwidth=0)
-        st.configure("TNotebook.Tab", background=BG2, foreground=FG_DIM,
-                     padding=[20, 10], borderwidth=0)
-        st.map("TNotebook.Tab", background=[("selected", BG)],
-               foreground=[("selected", ACCENT)])
-        st.configure("TButton", background=BG3, foreground="#ffffff",
-                     borderwidth=0, padding=[14, 8])
-        st.map("TButton", foreground=[("active", "#ffffff")])
-        st.map("TButton", background=[("active", "#43464c")])
-        st.configure("Go.TButton", background=ACCENT, foreground="#ffffff",
-                     font=(UI_FONT, 12, "bold"), padding=[20, 9])
-        st.map("Go.TButton", background=[("active", "#3a8ee6")])
-        st.configure("Stop.TButton", background="#8b3a3a", foreground="#ffffff",
-                     font=(UI_FONT, 12), padding=[16, 9])
-        st.configure("Bar.TButton", background=BG3, foreground="#e6e6e6",
-                     font=(UI_FONT, 12), padding=[18, 8], width=8,
+
+        # ---- 标签栏：去掉默认的凸起框，用底部高亮线标记选中 ----
+        st.configure("TNotebook", background=BG, borderwidth=0,
+                     tabmargins=[20, 8, 20, 0])
+        st.configure("TNotebook.Tab", background=BG, foreground=FG_DIM,
+                     padding=[22, 11], borderwidth=0,
+                     font=(UI_FONT, 12))
+        st.map("TNotebook.Tab",
+               background=[("selected", BG), ("active", BG)],
+               foreground=[("selected", "#FFFFFF"), ("active", FG)],
+               expand=[("selected", [0, 0, 0, 0])])
+
+        # ---- 按钮 ----
+        st.configure("TButton", background=BG3, foreground=FG,
+                     borderwidth=0, padding=[15, 9], font=(UI_FONT, 11))
+        st.map("TButton",
+               background=[("active", BG4), ("pressed", BG4)],
+               foreground=[("active", "#FFFFFF")])
+
+        # 主行动按钮
+        st.configure("Go.TButton", background=ACCENT, foreground="#FFFFFF",
+                     font=(UI_FONT, 12, "bold"), padding=[22, 10],
                      borderwidth=0)
-        st.map("Bar.TButton",
-               background=[("active", "#4a4d54"), ("pressed", "#565a61")],
-               foreground=[("active", "#ffffff")])
+        st.map("Go.TButton",
+               background=[("active", ACCENT_HI), ("pressed", ACCENT)],
+               foreground=[("disabled", "#8FA8CC")])
+
+        st.configure("Stop.TButton", background="#3A1F22", foreground="#FF8B8B",
+                     font=(UI_FONT, 11), padding=[16, 10], borderwidth=0)
+        st.map("Stop.TButton",
+               background=[("active", "#4A272B")],
+               foreground=[("disabled", "#7A5A5C")])
+
+        # 幽灵按钮：只描边，不填充
+        st.configure("Ghost.TButton", background=HERO_TOP, foreground=FG_DIM,
+                     font=(UI_FONT, 11), padding=[14, 7], borderwidth=1,
+                     relief="solid", bordercolor=BORDER)
+        st.map("Ghost.TButton",
+               background=[("active", BG3)],
+               foreground=[("active", FG)],
+               bordercolor=[("active", BORDER_HI)])
+
+        # ---- 输入 ----
         st.configure("TEntry", fieldbackground=BG3, foreground=FG,
-                     insertcolor=FG, borderwidth=0, padding=7)
+                     insertcolor=ACCENT_HI, borderwidth=1, relief="solid",
+                     bordercolor=BORDER, padding=8,
+                     lightcolor=BG3, darkcolor=BG3)
+        st.map("TEntry",
+               bordercolor=[("focus", ACCENT)],
+               lightcolor=[("focus", BG3)],
+               darkcolor=[("focus", BG3)])
+
         st.configure("TCombobox", fieldbackground=BG3, foreground=FG,
-                     background=BG3, borderwidth=0, padding=6, arrowcolor=FG)
-        # 只读态要单独 map，否则 clam 主题会用白底
+                     background=BG3, borderwidth=1, relief="solid",
+                     bordercolor=BORDER, padding=7, arrowcolor=FG_DIM,
+                     lightcolor=BG3, darkcolor=BG3)
         st.map("TCombobox",
                fieldbackground=[("readonly", BG3), ("!disabled", BG3)],
                foreground=[("readonly", FG), ("!disabled", FG)],
                selectbackground=[("readonly", BG3)],
-               selectforeground=[("readonly", FG)])
-        # 下拉列表本身是 Listbox，也要改
+               selectforeground=[("readonly", FG)],
+               bordercolor=[("focus", ACCENT), ("active", BORDER_HI)])
         self.option_add("*TCombobox*Listbox.background", BG3)
         self.option_add("*TCombobox*Listbox.foreground", FG)
         self.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
-        self.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
+        self.option_add("*TCombobox*Listbox.selectForeground", "#FFFFFF")
+        self.option_add("*TCombobox*Listbox.borderWidth", 0)
+
+        # ---- 表格 ----
         st.configure("Treeview", background=BG2, fieldbackground=BG2,
-                     foreground=FG, rowheight=27, borderwidth=0)
-        st.configure("Treeview.Heading", background=BG, foreground=FG_DIM,
-                     borderwidth=0, font=(UI_FONT, 11, "bold"))
-        st.map("Treeview", background=[("selected", "#2f4f6f")])
-        st.configure("TProgressbar", background=ACCENT, troughcolor=BG2,
-                     borderwidth=0)
+                     foreground=FG, rowheight=30, borderwidth=0,
+                     font=(UI_FONT, 11))
+        st.configure("Treeview.Heading", background=BG, foreground=FG_FAINT,
+                     borderwidth=0, font=(UI_FONT, 10, "bold"),
+                     padding=[0, 9])
+        st.map("Treeview.Heading", background=[("active", BG)])
+        st.map("Treeview",
+               background=[("selected", ACCENT_DIM)],
+               foreground=[("selected", "#FFFFFF")])
+
+        st.configure("TProgressbar", background=ACCENT, troughcolor=BG3,
+                     borderwidth=0, thickness=3)
+
+        # ---- 滚动条：细、无框 ----
+        st.configure("Vertical.TScrollbar", background=BG4,
+                     troughcolor=BG, borderwidth=0, arrowsize=0,
+                     width=8, relief="flat")
+        st.map("Vertical.TScrollbar", background=[("active", BORDER_HI)])
+
+    def _bordered(self, parent, *, bg=None, pad=1):
+        """1px 描边的容器。
+
+        tk.Frame 的边框画不了自定义颜色，只能套一层：外层用描边色，
+        内层用表面色，中间留 1px。这是 tkinter 里做细边框的标准办法。
+        """
+        outer = tk.Frame(parent, bg=BORDER)
+        inner = tk.Frame(outer, bg=bg or BG2)
+        inner.pack(fill="both", expand=True, padx=pad, pady=pad)
+        return outer, inner
+
+    def _hex_rgb(self, h):
+        h = h.lstrip("#")
+        return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+    def _draw_hero(self, canvas, w, h):
+        """画顶部渐变 + 底部发光线。
+
+        tkinter 没有渐变，只能逐行画 1px 线。行数等于高度，几百次
+        canvas.create_line 对 60ms 级的重绘完全够用。
+        """
+        canvas.delete("all")
+        top = self._hex_rgb(HERO_TOP)
+        bot = self._hex_rgb(HERO_BOT)
+        for y in range(h):
+            t = y / max(1, h - 1)
+            # 用二次曲线让上半部分亮得更久，模拟顶部环境光
+            tt = 1 - (1 - t) ** 1.7
+            c = tuple(int(top[i] + (bot[i] - top[i]) * tt) for i in range(3))
+            canvas.create_line(0, y, w, y,
+                               fill="#%02x%02x%02x" % c)
+
+        # 顶部 1px 高光：模拟光从上方打下来
+        hl = self._hex_rgb("#3A4560")
+        canvas.create_line(0, 0, w, 0,
+                           fill="#%02x%02x%02x" % hl)
+
+        # 底部发光线：中间亮、两端淡出
+        seg = 24
+        for i in range(seg):
+            x0 = w * i / seg
+            x1 = w * (i + 1) / seg
+            mid = abs((i + 0.5) / seg - 0.5) * 2      # 0=中间 1=两端
+            alpha = max(0.0, 1 - mid * 1.35)
+            if alpha <= 0:
+                continue
+            base = self._hex_rgb(ACCENT)
+            floor = self._hex_rgb(HERO_BOT)
+            c = tuple(int(floor[j] + (base[j] - floor[j]) * alpha * 0.55)
+                      for j in range(3))
+            canvas.create_line(x0, h - 1, x1, h - 1,
+                               fill="#%02x%02x%02x" % c, width=1)
 
     def _header(self):
-        bar = tk.Frame(self, bg=BG2, height=64)
-        bar.pack(fill="x", side="top")
-        bar.pack_propagate(False)
-        tk.Label(bar, text="抖音聚合采集", bg=BG2, fg=FG,
-                 font=(UI_FONT, 18, "bold")).pack(side="left", padx=22)
+        """顶部栏。
 
-        # 作者署名，可点击跳 GitHub
-        self.author_lbl = tk.Label(bar, text="by Ky1e1337", bg=BG2, fg=ACCENT,
-                                   font=(UI_FONT, 11),
+        一开始想用 Canvas 画渐变，但 tkinter 里控件一旦叠在 Canvas 上
+        就会把渐变挡住，inner Frame 的纯色背景会露出来，色块错位。
+        改成纯色 + 两条 1px 光效线：
+          - 顶部 1px 高光，模拟环境光
+          - 底部 1px 发光线，中间亮两端淡出
+        层次感够了，而且不会有渲染错位。
+        """
+        HERO_H = 80
+        hero = tk.Frame(self, bg=HERO_TOP, height=HERO_H)
+        hero.pack(fill="x", side="top")
+        hero.pack_propagate(False)
+
+        # 顶部 1px 高光
+        tk.Frame(hero, bg="#2A3344", height=1).pack(fill="x", side="top")
+
+        body = tk.Frame(hero, bg=HERO_TOP)
+        body.pack(fill="both", expand=True)
+
+        # 左侧：标题 + 作者胶囊 + 登录状态
+        left = tk.Frame(body, bg=HERO_TOP)
+        left.pack(side="left", padx=24)
+
+        tk.Label(left, text="抖音聚合采集", bg=HERO_TOP, fg="#FFFFFF",
+                 font=(UI_FONT, 19, "bold")).pack(side="left")
+
+        pill = tk.Frame(left, bg=BG3, padx=9, pady=3)
+        pill.pack(side="left", padx=(14, 0))
+        self.author_lbl = tk.Label(pill, text="by Ky1e1337", bg=BG3,
+                                   fg=ACCENT_HI, font=(UI_FONT, 10),
                                    cursor="hand2")
-        self.author_lbl.pack(side="left", padx=(0, 8))
+        self.author_lbl.pack()
         self.author_lbl.bind("<Button-1>", self._open_author)
 
-        self.cookie_lbl = tk.Label(bar, text="", bg=BG2, fg=FG_DIM,
-                                   font=(UI_FONT, 11))
-        self.cookie_lbl.pack(side="left", padx=6)
-        for text, cmd in (("设置登录", self._open_login),
-                          ("输出目录", self._open_output)):
-            ttk.Button(bar, text=text, style="Bar.TButton",
-                       command=cmd).pack(side="right", padx=8, pady=15)
+        self.cookie_lbl = tk.Label(left, text="", bg=HERO_TOP, fg=FG_DIM,
+                                   font=(UI_FONT, 10))
+        self.cookie_lbl.pack(side="left", padx=(12, 0))
+
+        # 右侧：幽灵按钮
+        right = tk.Frame(body, bg=HERO_TOP)
+        right.pack(side="right", padx=24)
+        for text, cmd in (("输出目录", self._open_output),
+                          ("设置登录", self._open_login)):
+            ttk.Button(right, text=text, style="Ghost.TButton",
+                       command=cmd).pack(side="right", padx=(8, 0))
+
+        # 底部发光线：用 Canvas 画，中间亮两端淡出
+        glow = tk.Canvas(hero, height=1, bg=BG, highlightthickness=0, bd=0)
+        glow.pack(fill="x", side="bottom")
+
+        def draw_glow(_e=None):
+            w = glow.winfo_width() or 1
+            glow.delete("all")
+            seg = 30
+            base = self._hex_rgb(ACCENT)
+            floor = self._hex_rgb(HERO_BOT)
+            for i in range(seg):
+                x0, x1 = w * i / seg, w * (i + 1) / seg
+                mid = abs((i + 0.5) / seg - 0.5) * 2
+                a = max(0.0, 1 - mid * 1.4) * 0.7
+                c = tuple(int(floor[j] + (base[j] - floor[j]) * a)
+                          for j in range(3))
+                glow.create_line(x0, 0, x1 + 1, 0,
+                                 fill="#%02x%02x%02x" % c)
+
+        glow.bind("<Configure>", draw_glow)
+        self.after(60, draw_glow)
+
         self._refresh_cookie()
+
+    # ---------- 动画基础 ----------
+    def _tween(self, key, start, end, ms, on_step, ease=None, on_done=None):
+        """通用补间动画。
+
+        tkinter 没有动画系统，只能靠 after() 反复调用自己。
+        这里抽一个极小的缓动器：按 16ms 一帧推进，用 ease 曲线映射进度。
+        所有动画共用一套，避免每处都写一遍 after 循环。
+        """
+        # 同一个 key 的旧动画先停掉，防止叠加
+        old = self._tweens.get(key)
+        if old:
+            try:
+                self.after_cancel(old)
+            except (tk.TclError, ValueError):
+                pass
+
+        steps = max(1, ms // 16)
+        i = {"n": 0}
+
+        def ease_out(t):
+            # easeOutCubic：起步快、收尾慢，观感最自然
+            return 1 - (1 - t) ** 3
+
+        def tick():
+            n = i["n"]
+            t = n / steps
+            e = (ease or ease_out)(min(1.0, t))
+            val = start + (end - start) * e
+            try:
+                on_step(val)
+            except tk.TclError:
+                return                      # 控件已销毁
+            if n >= steps:
+                self._tweens.pop(key, None)
+                if on_done:
+                    on_done()
+                return
+            i["n"] += 1
+            self._tweens[key] = self.after(16, tick)
+
+        tick()
+
+    def _pulse(self, key, widget, color_from, color_to, ms=420):
+        """颜色呼吸一次：用于按钮按下、状态变化这类瞬时反馈。"""
+        def setc(c):
+            widget.config(fg="%s" % c) if isinstance(c, str) else None
+        # 简化：整型插值不做，直接两段式（去 -> 回）
+        try:
+            widget.config(fg=color_to)
+        except tk.TclError:
+            return
+        self.after(ms, lambda: self._safe_fg(widget, color_from))
+
+    def _safe_fg(self, widget, color):
+        try:
+            widget.config(fg=color)
+        except tk.TclError:
+            pass
+
+    def _fade_in_text(self, widget, text, tag, ms=260):
+        """把文本逐段插入，做出"正在生成"的观感。"""
+        lines = text.splitlines()
+        step = max(1, ms // max(1, len(lines)))
+
+        def push(i=0):
+            if i >= len(lines):
+                return
+            try:
+                widget.insert("end", lines[i] + "\n", tag)
+                widget.see("end")
+            except tk.TclError:
+                return
+            self.after(step, lambda: push(i + 1))
+
+        push()
+
+    def _banner(self):
+        """进度横幅。
+
+        用一条横贯窗口的细条 + 中间文字，比原来的大色块克制。
+        默认不显示，有任务时才 pack 出来。
+        """
+        self.banner = tk.Frame(self, bg=ACCENT_DIM, height=0)
+        self.banner_lbl = tk.Label(self.banner, text="", bg=ACCENT_DIM,
+                                   fg=ACCENT_HI, anchor="w",
+                                   font=(UI_FONT, 11))
+        self.banner_lbl.pack(side="left", padx=20, pady=6)
+        self.banner_shown = False
+
+    def _show_banner(self, text, pct=""):
+        self.banner_lbl.config(text=f"{text}　　{pct}" if pct else text)
+        if not self.banner_shown:
+            self.banner.pack(fill="x", side="top")
+            self.banner_shown = True
+            # 从 0 高度展开，视觉上是"滑出来"
+            self._tween("banner_h", 0, 30, 180,
+                        lambda v: self.banner.config(height=max(0, int(v))),
+                        ease=lambda t: 1 - (1 - t) ** 3)
+        if hasattr(self, "status"):
+            self.status.config(text=text, fg=FG_DIM)
+
+    def _hide_banner(self):
+        if getattr(self, "banner_shown", False):
+            def collapse(v):
+                self.banner.config(height=max(0, int(v)))
+
+            def done():
+                self.banner.pack_forget()
+                self.banner_shown = False
+
+            self._tween("banner_h", 30, 0, 140, collapse, on_done=done)
 
     def _open_author(self, _event=None):
         import webbrowser
@@ -233,56 +507,125 @@ class App(tk.Tk):
             self.cookie_lbl.config(text="● 未登录", fg=WARN)
 
     def _tabs(self):
-        self.nb = ttk.Notebook(self)
-        self.nb.pack(fill="both", expand=True, padx=14, pady=(12, 0))
-        self.nb.add(self._tab_lead(), text="  关键词获客  ")
-        self.nb.add(self._tab_links(), text="  作品链接采集  ")
-        self.nb.add(self._tab_user(), text="  主页作品  ")
-        self.nb.add(self._tab_ai(), text="  爆款拆解  ")
-        self.nb.add(self._tab_convert(), text="  链接转换  ")
-        self.nb.select(0)
+        names = ["关键词获客", "作品链接采集", "主页作品", "爆款拆解", "链接转换"]
 
-    def _banner(self):
-        """顶部进度横幅。之前用 Frame+Label 两层，频繁更新时会渲染残缺，
-        改成单个 Label 直接挂在窗口上，最稳。"""
-        self.banner_lbl = tk.Label(
-            self, text="", bg=ACCENT, fg="#ffffff", anchor="w",
-            justify="left", font=(UI_FONT, 12, "bold"),
-            padx=16, pady=9,
-        )
-        self.banner_shown = False
+        bar = tk.Frame(self, bg=BG)
+        bar.pack(fill="x", side="top", padx=20, pady=(14, 0))
 
-    def _show_banner(self, text, pct=""):
-        full = f"{text}　　{pct}" if pct else text
-        # 1) 状态栏（底部左侧）—— 空间固定，一定能画出来
-        if hasattr(self, "status"):
-            self.status.config(text=full, fg=FG)
-        # 2) 顶部横幅也更新，能显示就显示
-        self.banner_lbl.config(text=full)
-        if not self.banner_shown:
+        holder = tk.Frame(self, bg=BG)
+        holder.pack(fill="both", expand=True, padx=18, pady=(0, 8))
+
+        pages = [self._tab_lead(), self._tab_links(), self._tab_user(),
+                 self._tab_ai(), self._tab_convert()]
+        for pg in pages:
+            pg.pack_forget()
+
+        labels, cells = [], []
+        state = {"i": -1}
+
+        # 基线 + 滑动指示条
+        rail = tk.Frame(self, bg=BORDER, height=2)
+        rail.pack(fill="x", padx=20)
+        indicator = tk.Frame(rail, bg=ACCENT, height=2)
+
+        def place(x, w):
             try:
-                self.banner_lbl.pack(fill="x", side="top", before=self.nb)
-                self.banner_shown = True
+                indicator.place(x=int(x), y=0, width=max(1, int(w)), height=2)
             except tk.TclError:
                 pass
 
-    def _hide_banner(self):
-        if self.banner_shown:
-            self.banner_lbl.pack_forget()
-            self.banner_shown = False
+        def select(i, animate=True):
+            if i == state["i"]:
+                return
+            if state["i"] >= 0:
+                pages[state["i"]].pack_forget()
+            state["i"] = i
+            pages[i].pack(fill="both", expand=True)
+            for j, lb in enumerate(labels):
+                lb.config(fg="#FFFFFF" if j == i else FG_DIM)
+
+            tx, tw = cells[i].winfo_x(), cells[i].winfo_width()
+            if animate and indicator.winfo_ismapped():
+                sx, sw = indicator.winfo_x(), indicator.winfo_width() or tw
+                self._tween("tab_ind", 0.0, 1.0, 200,
+                            lambda t: place(sx + (tx - sx) * t,
+                                            sw + (tw - sw) * t))
+            else:
+                place(tx, tw)
+
+        for i, name in enumerate(names):
+            cell = tk.Frame(bar, bg=BG)
+            cell.pack(side="left", padx=(0, 2))
+            lb = tk.Label(cell, text=name, bg=BG, fg=FG_DIM,
+                          font=(UI_FONT, 12), padx=18, pady=10,
+                          cursor="hand2")
+            lb.pack()
+            lb.bind("<Button-1>", lambda e, i=i: select(i))
+            lb.bind("<Enter>", lambda e, lb=lb, i=i:
+                    lb.config(fg="#FFFFFF") if state["i"] != i else None)
+            lb.bind("<Leave>", lambda e, lb=lb, i=i:
+                    lb.config(fg=FG_DIM) if state["i"] != i else None)
+            labels.append(lb)
+            cells.append(cell)
+
+        self._pages = pages
+        self._tab_select = select
+        select(0, animate=False)
+
+        def fixup():
+            if cells and cells[0].winfo_width() > 1:
+                place(cells[0].winfo_x(), cells[0].winfo_width())
+            else:
+                self.after(50, fixup)
+
+        self.after(40, fixup)
 
     def _statusbar(self):
-        bar = tk.Frame(self, bg=BG2, height=36)
+        # 状态栏：顶部一条 1px 分隔线，和内容区分开
+        line = tk.Frame(self, bg=BORDER, height=1)
+        line.pack(fill="x", side="bottom")
+
+        bar = tk.Frame(self, bg=BG, height=34)
         bar.pack(fill="x", side="bottom")
         bar.pack_propagate(False)
-        self.status = tk.Label(bar, text="就绪", bg=BG2, fg=FG_DIM,
-                               font=(UI_FONT, 11), anchor="w")
-        self.status.pack(side="left", padx=18)
-        self.prog = ttk.Progressbar(bar, mode="indeterminate", length=150)
-        self.prog.pack(side="right", padx=18, pady=9)
-        self.count_lbl = tk.Label(bar, text="", bg=BG2, fg=ACCENT,
-                                  font=(UI_FONT, 11, "bold"))
-        self.count_lbl.pack(side="right", padx=6)
+
+        self.status = tk.Label(bar, text="就绪", bg=BG, fg=FG_FAINT,
+                               font=(UI_FONT, 10), anchor="w")
+        self.status.pack(side="left", padx=20)
+
+        # 右侧：进度条 + 计数，计数用强调色小胶囊
+        self.prog = ttk.Progressbar(bar, mode="indeterminate", length=120)
+        self.prog.pack(side="right", padx=(8, 20), pady=(34 - 3) // 2)
+
+        self.count_pill = tk.Frame(bar, bg=BG3, padx=8, pady=2)
+        self.count_lbl = tk.Label(self.count_pill, text="", bg=BG3,
+                                  fg=ACCENT_HI, font=(UI_FONT, 10, "bold"))
+        self.count_lbl.pack()
+
+    def _bump_count(self):
+        """计数胶囊轻微放大再回弹，给"又抓到一条"的即时反馈。"""
+        try:
+            cur = self.count_lbl.cget("font")
+            big = (UI_FONT, 12, "bold")
+            self.count_lbl.config(font=big, fg="#FFFFFF")
+            self.after(120, lambda: self._safe_count_font(cur))
+        except tk.TclError:
+            pass
+
+    def _safe_count_font(self, font):
+        try:
+            self.count_lbl.config(font=font, fg=ACCENT_HI)
+        except tk.TclError:
+            pass
+
+    def _set_count(self, text):
+        """右下角的计数胶囊。空文本时整个隐藏，不然会留个灰块。"""
+        if text:
+            self.count_lbl.config(text=text)
+            if not self.count_pill.winfo_ismapped():
+                self.count_pill.pack(side="right", pady=7)
+        else:
+            self.count_pill.pack_forget()
 
     # ---------- 组件 ----------
     def _field(self, parent, label, width=None, default=""):
@@ -351,12 +694,12 @@ class App(tk.Tk):
 
     # ================= 标签页 1：关键词获客 =================
     def _tab_lead(self):
-        f = tk.Frame(self.nb, bg=BG)
+        f = tk.Frame(self, bg=BG)
 
-        card = tk.Frame(f, bg=BG2)
-        card.pack(fill="x", padx=16, pady=(14, 0))
-        grid = tk.Frame(card, bg=BG2)
-        grid.pack(fill="x", padx=16, pady=14)
+        card, card_in = self._bordered(f)
+        card.pack(fill="x", padx=18, pady=(16, 0))
+        grid = tk.Frame(card_in, bg=BG2)
+        grid.pack(fill="x", padx=18, pady=16)
 
         b, self.l_kw = self._field(
             grid, "① 搜索关键词 —— 想搜什么就填这里（多个用换行分隔）")
@@ -438,14 +781,14 @@ class App(tk.Tk):
             return
 
         # 先给一个立刻可见的反馈 —— 之前点了什么都不变，让人以为坏了
-        self.nb.select(0)
+        pass
         self._clear(self.tv1)
         self.results = []
         self.cur_log = self.log1
         self._write_log(f"开始：{len(kws)} 个关键词，最多 {limit} 条", "ok")
         self._show_banner(f"正在搜索「{kws[0]}」，请稍候…", "0 条")
         self._set_status("获客中…")
-        self.count_lbl.config(text="0 条")
+        self._set_count("0 条")
         self.l_btn.config(state="disabled", text="采集中…")
         self.l_stop.config(state="normal")
         self.prog.start(12)
@@ -566,11 +909,11 @@ class App(tk.Tk):
 
     # ================= 标签页 2：作品链接采集 =================
     def _tab_links(self):
-        f = tk.Frame(self.nb, bg=BG)
-        card = tk.Frame(f, bg=BG2)
-        card.pack(fill="x", padx=16, pady=(14, 0))
-        inner = tk.Frame(card, bg=BG2)
-        inner.pack(fill="x", padx=16, pady=14)
+        f = tk.Frame(self, bg=BG)
+        card, card_in = self._bordered(f)
+        card.pack(fill="x", padx=18, pady=(16, 0))
+        inner = tk.Frame(card_in, bg=BG2)
+        inner.pack(fill="x", padx=18, pady=16)
 
         # ---- 关键词批量下载 ----
         kwrow = tk.Frame(inner, bg=BG2)
@@ -947,11 +1290,11 @@ class App(tk.Tk):
 
     # ================= 标签页 3：主页作品 =================
     def _tab_user(self):
-        f = tk.Frame(self.nb, bg=BG)
-        card = tk.Frame(f, bg=BG2)
-        card.pack(fill="x", padx=16, pady=(14, 0))
-        inner = tk.Frame(card, bg=BG2)
-        inner.pack(fill="x", padx=16, pady=14)
+        f = tk.Frame(self, bg=BG)
+        card, card_in = self._bordered(f)
+        card.pack(fill="x", padx=18, pady=(16, 0))
+        inner = tk.Frame(card_in, bg=BG2)
+        inner.pack(fill="x", padx=18, pady=16)
 
         r = tk.Frame(inner, bg=BG2)
         r.pack(fill="x")
@@ -1065,12 +1408,12 @@ class App(tk.Tk):
 
     # ================= 标签页 4：AI 热点分析 =================
     def _tab_ai(self):
-        f = tk.Frame(self.nb, bg=BG)
+        f = tk.Frame(self, bg=BG)
 
-        card = tk.Frame(f, bg=BG2)
-        card.pack(fill="x", padx=16, pady=(14, 0))
-        inner = tk.Frame(card, bg=BG2)
-        inner.pack(fill="x", padx=16, pady=14)
+        card, card_in = self._bordered(f)
+        card.pack(fill="x", padx=18, pady=(16, 0))
+        inner = tk.Frame(card_in, bg=BG2)
+        inner.pack(fill="x", padx=18, pady=16)
 
         r1 = tk.Frame(inner, bg=BG2)
         r1.pack(fill="x")
@@ -1308,7 +1651,7 @@ class App(tk.Tk):
             else:
                 self.ai_out.insert("end", part, base)
 
-    def _render_ai(self, text):
+    def _render_ai(self, text, animate=False):
         """把 Markdown 渲染成带层次的富文本。
 
         Tk 的 Text 不支持 HTML，只能靠 tag。这里手写一个小解析器，
@@ -1406,6 +1749,61 @@ class App(tk.Tk):
 
         self.ai_out.config(state="disabled")
         self.ai_out.see("1.0")
+
+        if animate:
+            self._replay_typing()
+
+    def _replay_typing(self):
+        """把刚渲染好的内容"重放"一遍：先清空，再按 tag 逐段插入。
+
+        纯 tkinter 做不出真正的淡入，但 Text 的插入本身有先后，
+        每 6ms 插一行，观感上就是文字在往下淌。
+        """
+        if getattr(self, "_typing", False):
+            return
+        self._typing = True
+
+        # 收集每行的内容和主 tag
+        lines = []
+        total = int(self.ai_out.index("end-1c").split(".")[0])
+        for i in range(1, total):
+            content = self.ai_out.get(f"{i}.0", f"{i}.end")
+            if not content:
+                lines.append((None, ""))
+                continue
+            tags = self.ai_out.tag_names(f"{i}.0")
+            main = next((t for t in tags if t in (
+                "doc", "h1", "h2", "h3", "body", "li", "li_num",
+                "hr", "quote", "metrics")), "body")
+            lines.append((main, content))
+
+        self.ai_out.config(state="normal")
+        self.ai_out.delete("1.0", "end")
+        self.ai_out.config(state="disabled")
+
+        def push(i=0):
+            if i >= len(lines):
+                self._typing = False
+                try:
+                    self.ai_out.see("1.0")
+                except tk.TclError:
+                    pass
+                return
+            main, content = lines[i]
+            if main is None:
+                self.after(4, lambda: push(i + 1))
+                return
+            try:
+                self.ai_out.config(state="normal")
+                self.ai_out.insert("end", content + "\n", main)
+                self.ai_out.config(state="disabled")
+                self.ai_out.see("end")
+            except tk.TclError:
+                self._typing = False
+                return
+            self.after(6, lambda: push(i + 1))
+
+        push()
 
     def _save_ai(self):
         # 存原始 Markdown。之前存的是渲染后的纯文本，标题的 # 全丢了。
@@ -1528,11 +1926,11 @@ class App(tk.Tk):
 
     # ================= 标签页 5：链接转换 =================
     def _tab_convert(self):
-        f = tk.Frame(self.nb, bg=BG)
-        card = tk.Frame(f, bg=BG2)
-        card.pack(fill="x", padx=16, pady=(14, 0))
-        inner = tk.Frame(card, bg=BG2)
-        inner.pack(fill="x", padx=16, pady=14)
+        f = tk.Frame(self, bg=BG)
+        card, card_in = self._bordered(f)
+        card.pack(fill="x", padx=18, pady=(16, 0))
+        inner = tk.Frame(card_in, bg=BG2)
+        inner.pack(fill="x", padx=18, pady=16)
 
         b, self.v_in = self._field(inner,
                                    "粘贴主页链接 / 作品链接 / sec_uid / ID")
@@ -1600,7 +1998,7 @@ class App(tk.Tk):
                         wdg.config(text=label)
                 elif kind == "ai_text":
                     if payload:
-                        self._render_ai(payload)
+                        self._render_ai(payload, animate=True)
                 elif kind == "done":
                     self._finish()
         except queue.Empty:
@@ -1611,10 +2009,12 @@ class App(tk.Tk):
         self.tv1.insert("", "end", values=(
             r["nickname"], r["ip"], f"{r['digg']:,}", r["text"][:70],
             r["hit"], r["time"], r["url"]), tags=(r["url"],))
+        # 新行滚动到可见位置，配合"命中条数"的跳动，能看出来在长
         self.tv1.see(self.tv1.get_children()[-1])
+        self._bump_count()
         self.results.append(r)
         n = len(self.results)
-        self.count_lbl.config(text=f"命中 {n} 条")
+        self._set_count(f"命中 {n} 条")
         self._show_banner(f"采集中…已命中 {n} 条", f"{n} 条")
 
     def _add_video(self, tv, v):
@@ -1624,7 +2024,7 @@ class App(tk.Tk):
             v.get("create_time") or "",
             api.human_dur(v["duration_ms"])), tags=(v.get("url", ""),))
         self.results.append(v)
-        self.count_lbl.config(text=f"{len(self.results)} 条")
+        self._set_count(f"{len(self.results)} 条")
 
     def _finish(self):
         self.prog.stop()
@@ -1688,6 +2088,16 @@ class App(tk.Tk):
     def _stop(self):
         self._stop_flag = True
         self._write_log("正在停止…", "warn")
+
+    def _breathe_status(self):
+        """状态文字亮度呼吸，提示"还在跑"。"""
+        def up():
+            self._safe_fg(self.status, FG)
+            self.after(700, lambda: self._safe_fg(self.status, FG_FAINT))
+        try:
+            self.after(60, up)
+        except tk.TclError:
+            pass
 
     def _set_status(self, t):
         self.status.config(text=t)
@@ -1774,7 +2184,7 @@ def main():
     if _pv and os.path.exists(_pv):
         try:
             with open(_pv, encoding="utf-8") as _f:
-                app.nb.select(3)
+                app._tab_select(3)
                 app._render_ai(_f.read())
         except OSError:
             pass
