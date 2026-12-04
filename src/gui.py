@@ -1108,20 +1108,64 @@ class App(tk.Tk):
         wrap = tk.Frame(f, bg=BG)
         wrap.pack(fill="both", expand=True, padx=16, pady=(10, 12))
         self.ai_out = tk.Text(wrap, bg=BG2, fg=FG, relief="flat", wrap="word",
-                              font=(UI_FONT, 12), padx=16, pady=12,
-                              insertbackground=FG, state="disabled")
+                              font=(UI_FONT, 12), padx=22, pady=18,
+                              spacing1=0, spacing3=0, insertbackground=FG,
+                              state="disabled", cursor="arrow",
+                              selectbackground="#2f4f6f")
         sb = tk.Scrollbar(wrap, command=self.ai_out.yview, bg=BG2,
                           troughcolor=BG2, borderwidth=0, width=10)
         self.ai_out.config(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         self.ai_out.pack(side="left", fill="both", expand=True)
-        for tag, cfg in (("h1", {"font": (UI_FONT, 15, "bold"),
-                                 "foreground": ACCENT, "spacing1": 10,
-                                 "spacing3": 4}),
-                         ("h2", {"font": (UI_FONT, 13, "bold"),
-                                 "foreground": "#8ec6ff", "spacing1": 8}),
-                         ("body", {"font": (UI_FONT, 12)}),
-                         ("dim", {"foreground": FG_DIM})):
+        # 排版层次：标题带左侧色条，正文留呼吸感，列表做悬挂缩进。
+        # Tk Text 的 tag 支持 lmargin1/lmargin2（悬挂缩进）、spacing1（段前）、
+        # spacing3（段后），够拼出接近 Markdown 阅读器的效果。
+        for tag, cfg in (
+            # 文档大标题
+            ("doc", {"font": (UI_FONT, 20, "bold"), "foreground": "#ffffff",
+                     "spacing1": 4, "spacing3": 14}),
+            # 章节标题（#）
+            ("h1", {"font": (UI_FONT, 16, "bold"), "foreground": "#ffffff",
+                    "spacing1": 22, "spacing3": 14}),
+            # 小节（##）
+            ("h2", {"font": (UI_FONT, 13, "bold"), "foreground": ACCENT,
+                    "spacing1": 14, "spacing3": 6}),
+            ("h3", {"font": (UI_FONT, 13, "bold"), "foreground": "#dde5ee",
+                    "spacing1": 12, "spacing3": 6}),
+            # 正文
+            ("body", {"font": (UI_FONT, 12), "foreground": FG,
+                      "spacing1": 3, "spacing3": 7,
+                      "lmargin1": 0, "lmargin2": 0}),
+            # 列表：悬挂缩进，第二行对齐文字而不是符号
+            ("li", {"font": (UI_FONT, 12), "foreground": FG,
+                    "spacing1": 1, "spacing3": 5,
+                    "lmargin1": 10, "lmargin2": 30}),
+            ("li_num", {"font": (UI_FONT, 12), "foreground": FG,
+                        "spacing1": 1, "spacing3": 5,
+                        "lmargin1": 10, "lmargin2": 34}),
+            # 强调
+            ("bold", {"font": (UI_FONT, 12, "bold"), "foreground": "#ffffff"}),
+            # 行内代码 / 文案原文
+            ("code", {"font": (MONO_FONT, 11), "foreground": "#ffd479",
+                      "background": "#2b2f36"}),
+            # 分隔线：之前 #3a3f47 和背景太接近，几乎看不见
+            ("hr", {"font": (UI_FONT, 7), "foreground": "#4a525e",
+                    "spacing1": 14, "spacing3": 14}),
+            # 引用块
+            ("quote", {"font": (UI_FONT, 12), "foreground": "#a8b3c0",
+                       "lmargin1": 16, "lmargin2": 16, "spacing1": 4,
+                       "spacing3": 6}),
+            # 数据行：赞/评/转/藏 这类指标，稍微上浮一点
+            ("metrics", {"font": (UI_FONT, 11), "foreground": "#b8c4d0",
+                         "spacing1": 2, "spacing3": 6,
+                         "lmargin1": 0, "lmargin2": 0}),
+            ("dim", {"foreground": FG_DIM, "font": (UI_FONT, 11)}),
+            # 标题左侧的竖色条
+            # 一级标题的竖条：亮蓝，粗
+            ("bar1", {"foreground": "#4a9eff", "font": (UI_FONT, 16, "bold")}),
+            # 二级标题的竖条：暗一点，避免和一级抢
+            ("bar2", {"foreground": "#2f4a6b", "font": (UI_FONT, 13, "bold")}),
+        ):
             self.ai_out.tag_config(tag, **cfg)
         return f
 
@@ -1251,23 +1295,121 @@ class App(tk.Tk):
         w.msgq.put(("ai_text", "\n\n---\n\n".join(all_text), None))
         w.msgq.put(("banner", "拆解完成 —— 可点「保存结果」导出", "完成"))
 
+    def _insert_inline(self, text, base="body"):
+        """处理行内的 **粗体** 和 `代码`，其余按 base 样式插入。"""
+        import re as _re
+        for part in _re.split(r"(\*\*.+?\*\*|`.+?`)", text):
+            if not part:
+                continue
+            if part.startswith("**") and part.endswith("**") and len(part) > 4:
+                self.ai_out.insert("end", part[2:-2], (base, "bold"))
+            elif part.startswith("`") and part.endswith("`") and len(part) > 2:
+                self.ai_out.insert("end", part[1:-1], (base, "code"))
+            else:
+                self.ai_out.insert("end", part, base)
+
     def _render_ai(self, text):
+        """把 Markdown 渲染成带层次的富文本。
+
+        Tk 的 Text 不支持 HTML，只能靠 tag。这里手写一个小解析器，
+        覆盖模型实际会输出的语法：标题、列表、粗体、行内代码、分隔线、引用。
+        """
+        import re as _re
+        self._ai_md = text          # 原文留着，保存时用这个
         self.ai_out.config(state="normal")
         self.ai_out.delete("1.0", "end")
-        for line in text.splitlines():
-            if line.startswith("# "):
-                self.ai_out.insert("end", line[2:] + "\n", "h1")
-            elif line.startswith("## "):
-                self.ai_out.insert("end", line[3:] + "\n", "h2")
-            elif line.startswith("- "):
-                self.ai_out.insert("end", "  • " + line[2:] + "\n", "body")
-            else:
-                self.ai_out.insert("end", line + "\n", "body")
+
+        lines = text.splitlines()
+        first_heading_done = False
+        # 用当前字体估一列多宽，算能放多少字符
+        try:
+            import tkinter.font as tkfont
+            f = tkfont.Font(font=(UI_FONT, 12))
+            col_w = max(1, f.measure("─"))
+            w = self.ai_out.winfo_width()
+            # 窗口还没完成布局时 winfo_width 是 1，这时用一个合理默认值
+            avail_cols = max(30, (w - 56) // col_w) if w > 100 else 52
+        except Exception:  # noqa: BLE001
+            avail_cols = 52
+
+        for raw in lines:
+            line = raw.rstrip()
+            stripped = line.lstrip()
+
+            # 空行 -> 一个段落间距（不插入额外行，靠 tag 的 spacing 控制）
+            if not stripped:
+                continue
+
+            # 分隔线：按控件实际宽度估算字符数，窗口宽窄都铺满
+            if _re.fullmatch(r"-{3,}|_{3,}|\*{3,}", stripped):
+                self.ai_out.insert("end", "─" * max(20, avail_cols) + "\n", "hr")
+                continue
+
+            # 标题
+            m = _re.match(r"^(#{1,6})\s+(.*)$", stripped)
+            if m:
+                level = len(m.group(1))
+                title = m.group(2).strip()
+                if level == 1 and not first_heading_done:
+                    # 第一个一级标题当文档标题：大号，下面加一条线
+                    first_heading_done = True
+                    self._insert_inline(title, "doc")
+                    self.ai_out.insert("end", "\n", "doc")
+                    self.ai_out.insert("end", "─" * max(20, avail_cols) + "\n", "hr")
+                elif level == 1:
+                    # 后面的一级标题：左侧细色条 + 白字
+                    self.ai_out.insert("end", "▎", "bar1")
+                    self._insert_inline(" " + title, "h1")
+                    self.ai_out.insert("end", "\n", "h1")
+                elif level == 2:
+                    self.ai_out.insert("end", "▎", "bar2")
+                    self._insert_inline(" " + title, "h2")
+                    self.ai_out.insert("end", "\n", "h2")
+                else:
+                    self._insert_inline(title, "h3")
+                    self.ai_out.insert("end", "\n", "h3")
+                continue
+
+            # 引用
+            if stripped.startswith("> "):
+                self.ai_out.insert("end", "│ ", "quote")
+                self._insert_inline(stripped[2:], "quote")
+                self.ai_out.insert("end", "\n", "quote")
+                continue
+
+            # 无序列表（支持 - * •）
+            m = _re.match(r"^[-*•]\s+(.*)$", stripped)
+            if m:
+                self.ai_out.insert("end", "  •  ", "li")
+                self._insert_inline(m.group(1), "li")
+                self.ai_out.insert("end", "\n", "li")
+                continue
+
+            # 有序列表
+            m = _re.match(r"^(\d+)[.)]\s+(.*)$", stripped)
+            if m:
+                self.ai_out.insert("end", f"  {m.group(1)}.  ", "li_num")
+                self._insert_inline(m.group(2), "li_num")
+                self.ai_out.insert("end", "\n", "li_num")
+                continue
+
+            # 数据行：含两个以上「赞/评/转/藏 + 数字」的，整体稍微提亮
+            if len(_re.findall(r"[赞评转藏][\d.,]+[万亿]?", stripped)) >= 2:
+                self.ai_out.insert("end", "  ", "body")
+                self._insert_inline(stripped, "metrics")
+                self.ai_out.insert("end", "\n", "metrics")
+                continue
+
+            # 普通段落
+            self._insert_inline(stripped, "body")
+            self.ai_out.insert("end", "\n", "body")
+
         self.ai_out.config(state="disabled")
         self.ai_out.see("1.0")
 
     def _save_ai(self):
-        text = self.ai_out.get("1.0", "end").strip()
+        # 存原始 Markdown。之前存的是渲染后的纯文本，标题的 # 全丢了。
+        text = (getattr(self, "_ai_md", "") or "").strip()
         if not text:
             messagebox.showinfo("提示", "还没有分析结果")
             return
@@ -1627,6 +1769,15 @@ class App(tk.Tk):
 
 def main():
     app = App()
+    # 开发用：DOUYIN_PREVIEW=某个 .md 文件时，启动就渲染它，方便调排版
+    _pv = os.environ.get("DOUYIN_PREVIEW")
+    if _pv and os.path.exists(_pv):
+        try:
+            with open(_pv, encoding="utf-8") as _f:
+                app.nb.select(3)
+                app._render_ai(_f.read())
+        except OSError:
+            pass
     # 双击启动时终端窗口会抢焦点，把界面提到最前
     app.lift()
     app.attributes("-topmost", True)
