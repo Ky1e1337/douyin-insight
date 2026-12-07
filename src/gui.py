@@ -28,6 +28,7 @@ except (AttributeError, ValueError):
 import threading
 import time
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import filedialog, messagebox, ttk
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -61,25 +62,33 @@ def _pick_font(candidates):
 
 
 # ── 设计系统 ────────────────────────────────────────────────
-# 深空灰 + 冷调青蓝。层次靠"表面亮度差"和 1px 描边拉开，
-# 不靠大色块。强调色只用在真正需要引导视线的地方。
-BG = "#0B0C10"          # 最底层：接近黑，带一点蓝
-BG2 = "#121419"         # 卡片表面
-BG3 = "#191C22"         # 输入框 / 按钮
-BG4 = "#21252D"         # hover / 选中
-BORDER = "#242832"      # 1px 描边，靠它分层
-BORDER_HI = "#2E3440"   # 高亮描边
-FG = "#E9ECF0"          # 主文字
-FG_DIM = "#8C939E"      # 次要
-FG_FAINT = "#5A616C"    # 更弱：标签、单位
-ACCENT = "#3D7DFF"      # 主强调色（比之前沉稳）
-ACCENT_HI = "#6BA0FF"   # 高亮/悬停
-ACCENT_DIM = "#1F3A6B"  # 强调色的暗底
-OK = "#3FB950"
+# 配色参考 rdbende/Sun-Valley-ttk-theme（MIT）的深色模式：
+# 纯中性灰阶 + 一个明亮天蓝强调色。灰阶不带色相，强调色才跳得出来。
+# 我之前那套带蓝调的灰让整个界面发闷。
+BG = "#141414"          # 最底层
+BG2 = "#1B1B1B"         # 卡片表面
+BG3 = "#232323"         # 输入框 / 按钮
+BG4 = "#2C2C2C"         # hover
+BG5 = "#363636"         # pressed
+BORDER = "#2A2A2A"      # 1px 描边
+BORDER_HI = "#3A3A3A"   # 高亮描边
+FG = "#FAFAFA"          # 主文字（Sun Valley 用的就是 #fafafa）
+FG_DIM = "#A0A0A0"
+FG_FAINT = "#666666"
+ACCENT = "#4FA8E0"      # 明亮天蓝，Sun Valley 是 #57c8ff，我略压一点避免刺眼
+ACCENT_HI = "#71C4F5"
+ACCENT_DIM = "#1A3A4D"
+OK = "#4CAF50"
 WARN = "#D29922"
-ERR = "#F85149"
-# 顶部渐变的两个端点
+ERR = "#E5484D"
+HERO_TOP = "#1B1B1B"
+HERO_BOT = "#141414"
+
 CYAN_DOT = "#25F4EE"        # 署名徽章的状态点
+
+# 手型光标的名字各平台不一样。hand2 是 X11 的命名，macOS 的 Tk 上
+# 只有 pointinghand 是稳定可用的；用错会静默回退成箭头。
+CURSOR_POINT = "pointinghand" if sys.platform == "darwin" else "hand2"
 HERO_TOP = "#1A2030"
 HERO_BOT = "#0B0C10"
 
@@ -233,15 +242,18 @@ class App(tk.Tk):
 
         # ---- 表格 ----
         st.configure("Treeview", background=BG2, fieldbackground=BG2,
-                     foreground=FG, rowheight=30, borderwidth=0,
-                     font=(UI_FONT, 11))
-        st.configure("Treeview.Heading", background=BG, foreground=FG_FAINT,
+                     foreground=FG, rowheight=32, borderwidth=0,
+                     font=(UI_FONT, 11), relief="flat")
+        st.configure("Treeview.Heading", background=BG2, foreground=FG_FAINT,
                      borderwidth=0, font=(UI_FONT, 10, "bold"),
-                     padding=[0, 9])
-        st.map("Treeview.Heading", background=[("active", BG)])
+                     padding=[10, 10], relief="flat")
+        st.map("Treeview.Heading",
+               background=[("active", BG3)],
+               foreground=[("active", FG_DIM)])
         st.map("Treeview",
                background=[("selected", ACCENT_DIM)],
                foreground=[("selected", "#FFFFFF")])
+        # 斑马纹 + 悬停高亮靠 tag 实现，见 _tree()
 
         st.configure("TProgressbar", background=ACCENT, troughcolor=BG3,
                      borderwidth=0, thickness=3)
@@ -251,6 +263,238 @@ class App(tk.Tk):
                      troughcolor=BG, borderwidth=0, arrowsize=0,
                      width=8, relief="flat")
         st.map("Vertical.TScrollbar", background=[("active", BORDER_HI)])
+
+    # ---------- 圆角控件 ----------
+    def _rr(self, cv, x1, y1, x2, y2, r, **kw):
+        """在 Canvas 上画圆角矩形。
+
+        踩过的坑：用 8 个点 + smooth=True 让 Tk 做样条插值，会出现
+        曲线过冲 —— 角上鼓出来、边上凹进去，放大看就是毛刺。
+        改成沿圆弧逐点采样，生成真实的多边形轮廓，形状完全可控。
+        """
+        import math
+        r = max(0.0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
+        steps = 8          # 每个角的分段数，8 段在 Retina 下已看不出折线
+
+        def arc(cx, cy, a0, a1):
+            pts = []
+            for i in range(steps + 1):
+                a = a0 + (a1 - a0) * i / steps
+                pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
+            return pts
+
+        pts = []
+        pts += arc(x2 - r, y1 + r, -math.pi / 2, 0)          # 右上
+        pts += arc(x2 - r, y2 - r, 0, math.pi / 2)           # 右下
+        pts += arc(x1 + r, y2 - r, math.pi / 2, math.pi)     # 左下
+        pts += arc(x1 + r, y1 + r, math.pi, 3 * math.pi / 2)  # 左上
+
+        flat = [c for p in pts for c in p]
+        return cv.create_polygon(flat, smooth=False, **kw)
+
+    def _round_button(self, parent, text="", command=None, *,
+                      kind="ghost", style=None, width=None, height=34,
+                      font_size=11, radius=7, **kw):
+        """圆角按钮。
+
+        kind:
+          primary —— 天蓝填充，白字。用于页面主行动。
+          ghost   —— 深灰填充 + 淡描边。用于次要操作。
+          danger  —— 暗红填充。用于停止。
+
+        ttk.Button 在 clam 主题下永远是直角凸起块，怎么调样式都像
+        2005 年的软件。要圆角只能自己用 Canvas 画。
+        """
+        # 兼容 ttk 的 style 参数，方便批量替换
+        if style:
+            if "Go." in style:
+                kind = "primary"
+            elif "Stop." in style:
+                kind = "danger"
+            elif "Ghost." in style:
+                kind = "ghost"
+        if kw.get("state") == "disabled":
+            pass    # 下面用 configure 处理
+
+        palette = {
+            "primary": dict(fill=ACCENT, fill_hi=ACCENT_HI,
+                            fill_down="#3D8BBF", fg="#FFFFFF",
+                            edge="", fg_dis="#8AAFC4"),
+            "ghost": dict(fill=BG3, fill_hi=BG4, fill_down=BG5,
+                          fg=FG, edge=BORDER, fg_dis=FG_FAINT),
+            "danger": dict(fill="#3A1E20", fill_hi="#4A2628",
+                           fill_down="#2E1719", fg="#FF9A9A",
+                           edge="#5A2C2E", fg_dis="#7A5555"),
+        }[kind]
+
+        # 宽度按文字量，不写死
+        f = tkfont.Font(font=(UI_FONT, font_size,
+                              "bold" if kind == "primary" else "normal"))
+        w = width or (f.measure(text) + 38)
+        h = height
+
+        cv = tk.Canvas(parent, width=w, height=h, bg=parent.cget("bg"),
+                       highlightthickness=0, bd=0, cursor=CURSOR_POINT)
+        state = {"over": False, "down": False, "enabled": True}
+
+        def draw():
+            cv.delete("all")
+            if not state["enabled"]:
+                fill, edge, fg = BG3, BORDER, palette["fg_dis"]
+            elif state["down"]:
+                fill, edge = palette["fill_down"], palette.get("edge") or ""
+                fg = palette["fg"]
+            elif state["over"]:
+                fill, edge = palette["fill_hi"], palette.get("edge") or ""
+                fg = palette["fg"]
+            else:
+                fill, edge = palette["fill"], palette.get("edge") or ""
+                fg = palette["fg"]
+
+            self._rr(cv, 0.5, 0.5, w - 0.5, h - 0.5, radius,
+                     fill=fill, outline=edge if edge else fill,
+                     width=1 if edge else 0)
+            cv.create_text(w / 2, h / 2, text=text,
+                           font=(UI_FONT, font_size,
+                                 "bold" if kind == "primary" else "normal"),
+                           fill=fg)
+
+        def on_enter(_e):
+            state["over"] = True
+            state["down"] = False
+            draw()
+
+        def on_leave(_e):
+            state["over"] = False
+            state["down"] = False
+            draw()
+
+        def on_press(_e):
+            if state["enabled"]:
+                state["down"] = True
+                draw()
+
+        def on_release(_e):
+            if state["down"] and state["enabled"]:
+                state["down"] = False
+                draw()
+                command()
+
+        for ev, fn in (("<Enter>", on_enter), ("<Leave>", on_leave),
+                       ("<ButtonPress-1>", on_press),
+                       ("<ButtonRelease-1>", on_release)):
+            cv.bind(ev, fn)
+
+        def configure(**kw):
+            if "state" in kw:
+                state["enabled"] = (kw["state"] != "disabled")
+                cv.config(cursor=CURSOR_POINT if state["enabled"] else "arrow")
+            if "text" in kw:
+                nonlocal w
+                f2 = tkfont.Font(font=(UI_FONT, font_size))
+                new_w = f2.measure(kw["text"]) + 38
+                if width is None and abs(new_w - w) > 4:
+                    w = new_w
+                    cv.config(width=w)
+                cv.delete("all")
+                # 重画时用新文字
+                cv.create_text(w / 2, h / 2, text=kw["text"],
+                               font=(UI_FONT, font_size,
+                                     "bold" if kind == "primary" else "normal"),
+                               fill=palette["fg"])
+            draw()
+
+        cv.configure = configure
+        cv.config = configure
+        draw()
+        return cv
+
+    def _round_entry(self, parent, *, width=None, height=36, radius=7,
+                     font_size=12, placeholder=""):
+        """圆角输入框。
+
+        ttk.Entry 改不了圆角，用 Canvas 画背景 + 内嵌一个无边框 Entry。
+        Entry 放在 Canvas 内部并用 place 定位，视觉上就成了"带圆角底的输入框"。
+        """
+        holder = tk.Frame(parent, bg=parent.cget("bg"))
+        state = {"focus": False, "over": False}
+
+        cv = tk.Canvas(holder, height=height, bg=parent.cget("bg"),
+                       highlightthickness=0, bd=0)
+        if width:
+            # 传进来的是字符数，换算成像素
+            px = tkfont.Font(font=(UI_FONT, font_size)).measure("0") * width
+            cv.config(width=max(60, px + 24))
+            cv.pack()
+        else:
+            # 不指定宽度时必须 fill=x，否则 Canvas 会缩成 1px
+            cv.pack(fill="x", expand=True)
+
+        entry = tk.Entry(cv, bd=0, relief="flat", bg=BG3, fg=FG,
+                         insertbackground=ACCENT_HI,
+                         font=(UI_FONT, font_size),
+                         highlightthickness=0,
+                         selectbackground=ACCENT_DIM,
+                         selectforeground="#FFFFFF")
+        cv.entry = entry           # 方便外部取用
+
+        def redraw(_e=None):
+            w = cv.winfo_width()
+            h = height
+            if w < 10:      # 还没布局，等下一轮
+                self.after(30, redraw)
+                return
+            cv.delete("bg")
+            if state["focus"]:
+                fill, edge, ew = BG3, ACCENT, 2
+            elif state["over"]:
+                fill, edge, ew = BG3, BORDER_HI, 1
+            else:
+                fill, edge, ew = BG3, BORDER, 1
+            self._rr(cv, 1, 1, w - 1, h - 1, radius,
+                     fill=fill, outline=edge, width=ew, tags="bg")
+            cv.tag_lower("bg")
+
+        def on_focus(_e):
+            state["focus"] = True
+            redraw()
+
+        def on_blur(_e):
+            state["focus"] = False
+            redraw()
+
+        def on_enter(_e):
+            state["over"] = True
+            redraw()
+
+        def on_leave(_e):
+            state["over"] = False
+            redraw()
+
+        cv.bind("<Configure>", redraw)
+        entry.bind("<FocusIn>", on_focus)
+        entry.bind("<FocusOut>", on_blur)
+        cv.bind("<Enter>", on_enter)
+        cv.bind("<Leave>", on_leave)
+        cv.bind("<Button-1>", lambda e: entry.focus_set())
+
+        # Entry 嵌进 Canvas：左右各留 12px 给圆角，垂直居中
+        # relwidth=1.0 之后再减 width 在 Tk 里不是"减掉像素"，
+        # 而是与 relwidth 冲突，右端会溢出。改成纯相对宽度。
+        entry.place(x=12, y=(height - (font_size + 10)) // 2,
+                    relwidth=0.94, width=-12, height=font_size + 10)
+        redraw()
+        self.after(80, redraw)
+
+        # 代理常用方法，让它能当 Entry 用
+        holder.get = entry.get
+        holder.delete = entry.delete
+        holder.insert = entry.insert
+        holder.bind = entry.bind
+        holder.focus_set = entry.focus_set
+        holder.entry = entry
+        holder.config = holder.configure
+        return holder
 
     def _bordered(self, parent, *, bg=None, pad=1):
         """1px 描边的容器。
@@ -330,6 +574,8 @@ class App(tk.Tk):
         left = tk.Frame(body, bg=HERO_TOP)
         left.pack(side="left", padx=24)
 
+        self._logo(left, size=40)
+
         tk.Label(left, text="抖音聚合采集", bg=HERO_TOP, fg="#FFFFFF",
                  font=(UI_FONT, 19, "bold")).pack(side="left")
 
@@ -348,7 +594,7 @@ class App(tk.Tk):
         right.pack(side="right", padx=24)
         for text, cmd in (("输出目录", self._open_output),
                           ("设置登录", self._open_login)):
-            ttk.Button(right, text=text, style="Ghost.TButton",
+            self._round_button(right, text=text, style="Ghost.TButton",
                        command=cmd).pack(side="right", padx=(8, 0))
 
         # 底部发光线：用 Canvas 画，中间亮两端淡出
@@ -451,27 +697,176 @@ class App(tk.Tk):
 
         push()
 
+    def _logo(self, parent, size=34):
+        """应用 logo：圆角深底 + 抖音音符 + 上升折线。
+
+        渲染策略：直接在目标尺寸上逐像素算，每个像素内部做 6x6 超采样
+        再平均。这样得到的是真正的抗锯齿 —— 之前先用 4 倍大图再
+        PhotoImage.subsample() 缩小，那是最近邻取样，圆形和弧线全变方块。
+        """
+        import base64
+        import math
+        import struct
+        import zlib
+
+        S = size
+        simple = S < 56      # 小尺寸砍掉背景纹样
+        r = S * 0.26
+        SS = 6               # 每像素的子采样数
+
+        top = self._hex_rgb("#2A3242")
+        bot = self._hex_rgb("#171B22")
+        cyan = (37, 244, 238)
+        pink = (254, 44, 85)
+        trend_c = (62, 201, 196)
+
+        # ---- 几何参数（和目标尺寸同比例）----
+        # 音符放大到占 ~60%，折线压到底部做点缀 ——
+        # 34px 下三个元素平分画面会糊成一团，必须有主次。
+        cx, cy = S * 0.50, S * 0.44
+        stem_w = S * 0.125
+        sx = cx - S * 0.048
+        sy_top = cy - S * 0.215
+        sy_bot = cy + S * 0.100
+        dot_r = S * 0.098
+
+        # 音符旗：圆心在杆顶正下方，取 25°..90° 的细弧
+        fr = S * 0.115
+        fcx, fcy = sx, sy_top + fr
+        fth = S * 0.032
+
+        # 折线：从音符底部向右上
+        trend = [(S * 0.245, S * 0.845), (S * 0.415, S * 0.788),
+                 (S * 0.565, S * 0.808), (S * 0.720, S * 0.742)]
+        t_lw = S * 0.032
+
+        def rounded(x, y):
+            qx = abs(x - S / 2) - (S / 2 - r)
+            qy = abs(y - S / 2) - (S / 2 - r)
+            ox, oy = max(qx, 0.0), max(qy, 0.0)
+            inside = min(max(qx, qy), 0.0)
+            d = (ox * ox + oy * oy) ** 0.5 + inside - r
+            return max(0.0, min(1.0, 0.5 - d))
+
+        def seg_dist(px, py, x1, y1, x2, y2):
+            dx, dy = x2 - x1, y2 - y1
+            L2 = dx * dx + dy * dy
+            if L2 == 0:
+                return ((px - x1) ** 2 + (py - y1) ** 2) ** 0.5
+            t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / L2))
+            qx, qy = x1 + t * dx, y1 + t * dy
+            return ((px - qx) ** 2 + (py - qy) ** 2) ** 0.5
+
+        def sample(x, y):
+            """返回 (r,g,b,a)，坐标是子像素。"""
+            a = rounded(x, y)
+            if a <= 0:
+                return (0, 0, 0, 0)
+
+            t = y / max(1, S - 1)
+            col = self._lerp_rgb(top, bot, t)
+
+            # 音符主杆
+            if abs(x - sx) <= stem_w / 2 and sy_top <= y <= sy_bot:
+                k = (y - sy_top) / max(1e-6, sy_bot - sy_top)
+                col = self._lerp_rgb((255, 255, 255), cyan, k)
+                return col + (int(a * 255),)
+
+            # 底部圆
+            if (x - sx) ** 2 + (y - sy_bot) ** 2 <= dot_r ** 2:
+                return cyan + (int(a * 255),)
+
+            # 音符旗
+            d = ((x - fcx) ** 2 + (y - fcy) ** 2) ** 0.5
+            ang = math.degrees(math.atan2(-(y - fcy), x - fcx)) % 360
+            if abs(d - fr) <= fth and 25 <= ang <= 90:
+                return pink + (int(a * 255),)
+
+            # 折线：只在够大的尺寸上画。
+            # 40px 下 1.3px 宽的线会被抗锯齿糊成一条方块带，
+            # 反而毁掉整体观感。图标设计的惯例是小尺寸砍细节。
+            if not simple:
+                for (x1, y1), (x2, y2) in zip(trend, trend[1:]):
+                    if seg_dist(x, y, x1, y1, x2, y2) <= t_lw / 2:
+                        return trend_c + (int(a * 255),)
+                for px_, py_ in trend:
+                    if (x - px_) ** 2 + (y - py_) ** 2 <= (t_lw * 0.8) ** 2:
+                        return trend_c + (int(a * 255),)
+
+            return col + (int(a * 255),)
+
+        # ---- 逐像素渲染 ----
+        buf = bytearray()
+        for py in range(S):
+            buf.append(0)
+            for px in range(S):
+                rr = gg = bb = aa = 0
+                for syi in range(SS):
+                    for sxi in range(SS):
+                        fx = px + (sxi + 0.5) / SS
+                        fy = py + (syi + 0.5) / SS
+                        cr, cg, cb, ca = sample(fx, fy)
+                        # 预乘 alpha 再累加，避免边缘发黑
+                        rr += cr * ca
+                        gg += cg * ca
+                        bb += cb * ca
+                        aa += ca
+                if aa == 0:
+                    buf.extend((0, 0, 0, 0))
+                else:
+                    n = SS * SS
+                    buf.extend((rr // aa, gg // aa, bb // aa, aa // n))
+
+        def chunk(tag, data):
+            return (struct.pack(">I", len(data)) + tag + data
+                    + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
+
+        png = b"\x89PNG\r\n\x1a\n"
+        png += chunk(b"IHDR", struct.pack(">IIBBBBB", S, S, 8, 6, 0, 0, 0))
+        png += chunk(b"IDAT", zlib.compress(bytes(buf), 9))
+        png += chunk(b"IEND", b"")
+
+        img = tk.PhotoImage(data=base64.b64encode(png).decode())
+
+        cv = tk.Canvas(parent, width=S, height=S,
+                       bg=parent.cget("bg"), highlightthickness=0, bd=0)
+        cv.pack(side="left", padx=(0, 12))
+        cv.create_image(0, 0, anchor="nw", image=img)
+        cv.image = img        # 防止被 GC
+        return cv
+
+    def _lerp_rgb(self, a, b, t):
+        t = max(0.0, min(1.0, t))
+        return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
     def _author_badge(self, parent):
-        """作者徽章：圆角胶囊 + 渐变底 + 描边 + hover 发光。
+        """作者徽章：圆角胶囊 + 渐变底 + 描边 + hover 高亮。
 
         结构：[●] by Ky1e1337 [↗]
-          左侧圆点是"作者在线"的状态点，做视觉锚点
-          右侧箭头暗示可点击跳转
+
+        光标说明：Canvas 自己的 cursor 会被内部 item 覆盖 —— 鼠标移到
+        任一 item 上时，如果不给 item 单独指定，光标会回退成箭头。
+        所以每个 item 都要带 cursor，且用平台对应的名字：
+        macOS 认 pointinghand（手型指向），X11 的 hand2 在 mac 上会
+        显示成"抓取手掌"，语义不对。
         """
         H = 30
         pad_x = 13
-        # 先用临时文字量出宽度，避免手写死
-        probe = tk.Label(parent, text="by Ky1e1337",
-                         font=(UI_FONT, 11))
+        probe = tk.Label(parent, text="by Ky1e1337", font=(UI_FONT, 11))
         probe.update_idletasks()
         text_w = probe.winfo_reqwidth()
         probe.destroy()
-        W = text_w + pad_x * 2 + 18 + 16   # 圆点 + 间距 + 箭头
+        W = text_w + pad_x * 2 + 18 + 16
 
         cv = tk.Canvas(parent, width=W, height=H, bg=HERO_TOP,
-                       highlightthickness=0, bd=0, cursor="hand2")
+                       highlightthickness=0, bd=0, cursor=CURSOR_POINT)
         cv.pack(side="left", padx=(16, 0), pady=2)
         self.author_canvas = cv
+
+        # hover 状态由事件维护，draw 只读它。
+        # 之前是事件里直接传参，结果启动动画的回调会把 hover 状态覆盖掉，
+        # 鼠标明明停在徽章上却熄灭了。
+        state = {"hover": False, "flash": False}
 
         def round_rect(x1, y1, x2, y2, r, **kw):
             pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r,
@@ -479,80 +874,71 @@ class App(tk.Tk):
                    x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
             return cv.create_polygon(pts, smooth=True, **kw)
 
-        def draw(hover=False):
+        def draw():
+            hover = state["hover"]
+            flash = state["flash"]
+            lit = hover or flash
             cv.delete("all")
-            # 背景：hover 时整块变亮，平时是深色带一点蓝
-            top = self._hex_rgb("#1E2A44" if hover else "#161C2A")
-            bot = self._hex_rgb("#141926" if hover else "#10141E")
-            # 逐行画水平渐变
-            inner_h = H - 2
-            for i in range(inner_h):
-                t = i / max(1, inner_h - 1)
+
+            top = self._hex_rgb("#1E2A44" if lit else "#161C2A")
+            bot = self._hex_rgb("#141926" if lit else "#10141E")
+            # 渐变用 rectangle 而不是 line —— Tk 的 line item 不支持
+            # cursor 选项，鼠标压在线上时光标会回退成箭头。
+            for i in range(H - 2):
+                t = i / max(1, H - 3)
                 c = tuple(int(top[j] + (bot[j] - top[j]) * t)
                           for j in range(3))
-                cv.create_line(1, 1 + i, W - 1, 1 + i,
-                               fill="#%02x%02x%02x" % c)
+                cv.create_rectangle(1, 1 + i, W - 1, 2 + i,
+                                    fill="#%02x%02x%02x" % c, outline="")
 
-            # 描边
-            edge = "#3A5FA8" if hover else "#2A3550"
+            edge = "#3A5FA8" if lit else "#2A3550"
             round_rect(1, 1, W - 1, H - 1, (H - 2) / 2,
                        outline=edge, fill="", width=1)
 
-            # 左侧状态点（青，带一点辉光）
             cx, cy = pad_x + 3, H / 2
             cv.create_oval(cx - 6, cy - 6, cx + 6, cy + 6,
                            fill="", outline="#1B3A3A", width=1)
             cv.create_oval(cx - 3.5, cy - 3.5, cx + 3.5, cy + 3.5,
                            fill=CYAN_DOT, outline="")
 
-            # 文字：by（暗）+ 名字（亮粗）
             tx = pad_x + 14
             cv.create_text(tx, cy, text="by", anchor="w",
                            font=(UI_FONT, 10),
-                           fill=FG_FAINT if not hover else FG_DIM)
+                           fill=FG_DIM if lit else FG_FAINT)
             cv.create_text(tx + 19, cy, text="Ky1e1337", anchor="w",
                            font=(UI_FONT, 12, "bold"),
                            fill="#FFFFFF")
 
-            # 右侧箭头
             ax = W - pad_x - 2
             cv.create_text(ax, cy, text="↗", anchor="e",
                            font=(UI_FONT, 11),
-                           fill=ACCENT_HI if hover else "#4A5875")
-
-        draw(False)
+                           fill=ACCENT_HI if lit else "#4A5875")
 
         def on_enter(_e):
-            draw(True)
-            self._dot_pulse(draw)
+            state["hover"] = True
+            draw()
 
         def on_leave(_e):
-            draw(False)
+            state["hover"] = False
+            draw()
+
+        def blink(n=2):
+            """入场时闪两下。只改 flash 标志，不动 hover，不会互相打架。"""
+            if n <= 0:
+                state["flash"] = False
+                draw()
+                return
+            state["flash"] = True
+            draw()
+            self.after(110, lambda: (state.update(flash=False), draw(),
+                                     self.after(110, lambda: blink(n - 1))))
 
         cv.bind("<Enter>", on_enter)
         cv.bind("<Leave>", on_leave)
         cv.bind("<Button-1>", self._open_author)
 
-        # 启动时轻微闪一下，把视线引过来
-        self.after(700, lambda: self._dot_pulse(draw, times=2))
-
-    def _dot_pulse(self, redraw, times=1):
-        """状态点脉冲：重画时把点放大再缩小。
-
-        状态点由 draw() 内部创建，没法直接操作，所以给 draw 加一个
-        放大量参数，通过闭包传进去 —— 简单但有效。
-        """
-        # 简化实现：用闪烁边框代替，避免改 draw 的签名
-        frames = [(True, 90), (False, 90)] * times
-
-        def step(i=0):
-            if i >= len(frames):
-                return
-            on, delay = frames[i]
-            redraw(on)
-            self.after(delay, lambda: step(i + 1))
-
-        step()
+        draw()
+        self.after(700, lambda: blink(2))
 
     def _banner(self):
         """进度横幅。
@@ -660,7 +1046,7 @@ class App(tk.Tk):
             cell.pack(side="left", padx=(0, 2))
             lb = tk.Label(cell, text=name, bg=BG, fg=FG_DIM,
                           font=(UI_FONT, 12), padx=18, pady=10,
-                          cursor="hand2")
+                          cursor=CURSOR_POINT)
             lb.pack()
             lb.bind("<Button-1>", lambda e, i=i: select(i))
             lb.bind("<Enter>", lambda e, lb=lb, i=i:
@@ -731,31 +1117,114 @@ class App(tk.Tk):
 
     # ---------- 组件 ----------
     def _field(self, parent, label, width=None, default=""):
-        box = tk.Frame(parent, bg=BG2)
-        tk.Label(box, text=label, bg=BG2, fg=FG_DIM,
-                 font=(UI_FONT, 11), anchor="w").pack(fill="x")
-        e = ttk.Entry(box, font=(UI_FONT, 12),
-                      width=width) if width else ttk.Entry(
-                          box, font=(UI_FONT, 12))
-        e.pack(fill="x", pady=(4, 0))
+        box = tk.Frame(parent, bg=parent.cget("bg"))
+        tk.Label(box, text=label, bg=parent.cget("bg"), fg=FG_DIM,
+                 font=(UI_FONT, 10), anchor="w").pack(fill="x",
+                                                      pady=(0, 5))
+        e = self._round_entry(box, width=width, height=36,
+                              font_size=12)
+        e.pack(fill="x" if not width else None)
         if default:
             e.insert(0, default)
         return box, e
 
-    def _combo(self, parent, label, values, default=None):
-        box = tk.Frame(parent, bg=BG2)
-        tk.Label(box, text=label, bg=BG2, fg=FG_DIM,
-                 font=(UI_FONT, 11), anchor="w").pack(fill="x")
-        c = ttk.Combobox(box, values=values, state="readonly",
-                         font=(UI_FONT, 12))
-        c.pack(fill="x", pady=(4, 0))
+    def _combo(self, parent, label, values, default=None, width=None):
+        """圆角下拉框。
+
+        ttk.Combobox 在 macOS 上用的是系统原生外观（带胶凳感），
+        和自绘的圆角按钮放一起非常割裂。这里用「Canvas 圆角底 +
+        无边框只读 Combobox 叠在上面」的做法统一观感。
+        """
+        box = tk.Frame(parent, bg=parent.cget("bg"))
+        tk.Label(box, text=label, bg=parent.cget("bg"), fg=FG_DIM,
+                 font=(UI_FONT, 10), anchor="w").pack(fill="x",
+                                                      pady=(0, 5))
+
+        H = 36
+        wrap = tk.Frame(box, bg=parent.cget("bg"))
+        wrap.pack(fill="x" if not width else None)
+
+        cv = tk.Canvas(wrap, height=H, bg=parent.cget("bg"),
+                       highlightthickness=0, bd=0)
+        if width:
+            px = tkfont.Font(font=(UI_FONT, 12)).measure("0") * width
+            cv.config(width=max(80, px + 40))
+            cv.pack()
+        else:
+            cv.pack(fill="x", expand=True)
+
+        var = tk.StringVar()
         pick = default if default in values else (values[0] if values else "")
-        c.set(pick)
-        return box, c
+        var.set(pick)
+
+        # ttk.Combobox 不接受 relief/bd，外观靠 ttk 样式控制
+        cb = ttk.Combobox(cv, textvariable=var, values=values,
+                          state="readonly", font=(UI_FONT, 12))
+        state = {"over": False, "open": False}
+
+        def redraw(_e=None):
+            w = cv.winfo_width()
+            if w < 10:
+                self.after(30, redraw)
+                return
+            cv.delete("bg")
+            edge = ACCENT if state["open"] else (
+                BORDER_HI if state["over"] else BORDER)
+            self._rr(cv, 1, 1, w - 1, H - 1, 7,
+                     fill=BG3, outline=edge, width=1, tags="bg")
+            cv.tag_lower("bg")
+            # 右侧小三角
+            ax, ay = w - 16, H / 2
+            cv.create_polygon(ax - 4, ay - 2, ax + 4, ay - 2, ax, ay + 3,
+                              fill=FG_DIM, outline="", tags="bg_arrow")
+            cv.tag_raise("bg_arrow")
+
+        def on_enter(_e):
+            state["over"] = True
+            redraw()
+
+        def on_leave(_e):
+            state["over"] = False
+            state["open"] = False
+            redraw()
+
+        def on_open(_e):
+            state["open"] = True
+            redraw()
+
+        cv.bind("<Configure>", redraw)
+        cv.bind("<Enter>", on_enter)
+        cv.bind("<Leave>", on_leave)
+        cb.bind("<<ComboboxSelected>>", lambda e: (
+            state.update(open=False), redraw()))
+        cb.bind("<Button-1>", on_open)
+        redraw()
+        self.after(80, redraw)
+
+        # 只读 Combobox 盖在 Canvas 上，去掉它自己的边框
+        # 高度给足，字被压扁是因为 place 高度小于字体行高
+        cb.place(x=10, y=(H - 30) // 2, relwidth=1.0, width=-34, height=30)
+        try:
+            cb.configure(background=BG3, foreground=FG,
+                         selectbackground=BG3, selectforeground=FG)
+        except tk.TclError:
+            pass
+
+        # 代理接口
+        wrap.get = var.get
+        wrap.set = var.set
+        wrap.combobox = cb
+        wrap.config = wrap.configure
+        return box, wrap
 
     def _log_area(self, parent, height=6):
-        wrap = tk.Frame(parent, bg=BG)
-        wrap.pack(fill="both", expand=True, padx=16, pady=(8, 12))
+        # side="bottom" 很重要：先于表格 pack 到容器底部，
+        # 这样表格 expand 时吃的是"剩余空间"，日志区不会被挤没。
+        # 每行约 19px，加上内边距
+        px = height * 19 + 26
+        wrap = tk.Frame(parent, bg=BG, height=px)
+        wrap.pack(fill="x", side="bottom", padx=18, pady=(6, 10))
+        wrap.pack_propagate(False)
         txt = tk.Text(wrap, bg=BG2, fg=FG, relief="flat", wrap="word",
                       font=(MONO_FONT, 11), padx=12, pady=9,
                       insertbackground=FG, state="disabled", height=height)
@@ -770,10 +1239,33 @@ class App(tk.Tk):
         return txt
 
     def _tree(self, parent, columns, height=9):
+        # 高度固定，不 expand —— 之前 fill=both+expand 会把日志区挤成一条缝
         wrap = tk.Frame(parent, bg=BG)
-        wrap.pack(fill="both", expand=True, padx=16, pady=(6, 10))
+        wrap.pack(fill="x", padx=18, pady=(10, 0))
         tv = ttk.Treeview(wrap, columns=[x[0] for x in columns],
                           show="headings", height=height)
+        # 斑马纹：奇偶行不同底色，长表格更好扫读
+        tv.tag_configure("odd", background=BG2)
+        tv.tag_configure("even", background="#1F1F1F")
+        tv.tag_configure("hover", background=BG4)
+
+        def on_motion(e):
+            row = tv.identify_row(e.y)
+            for iid in tv.get_children():
+                tags = [t for t in tv.item(iid, "tags") if t != "hover"]
+                tv.item(iid, tags=tags)
+            if row:
+                tags = tv.item(row, "tags")
+                tv.item(row, tags=list(tags) + ["hover"])
+
+        def on_leave(_e):
+            for iid in tv.get_children():
+                tags = [t for t in tv.item(iid, "tags") if t != "hover"]
+                tv.item(iid, tags=tags)
+
+        tv.bind("<Motion>", on_motion)
+        tv.bind("<Leave>", on_leave)
+
         for key, title, width, anchor in columns:
             tv.heading(key, text=title)
             tv.column(key, width=width, anchor=anchor,
@@ -782,6 +1274,7 @@ class App(tk.Tk):
                           borderwidth=0, width=10)
         tv.config(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
+        # 日志区已经用 side="bottom" 占住了底部，这里 expand 吃剩余空间
         tv.pack(side="left", fill="both", expand=True)
         return tv
 
@@ -846,13 +1339,13 @@ class App(tk.Tk):
 
         btns = tk.Frame(f, bg=BG)
         btns.pack(fill="x", padx=16, pady=(12, 0))
-        self.l_btn = ttk.Button(btns, text="开始获客", style="Go.TButton",
+        self.l_btn = self._round_button(btns, text="开始获客", style="Go.TButton",
                                 command=self._go_lead)
         self.l_btn.pack(side="left")
-        self.l_stop = ttk.Button(btns, text="停止", style="Stop.TButton",
+        self.l_stop = self._round_button(btns, text="停止", style="Stop.TButton",
                                  command=self._stop, state="disabled")
         self.l_stop.pack(side="left", padx=10)
-        ttk.Button(btns, text="导出 CSV",
+        self._round_button(btns, text="导出 CSV",
                    command=self._export).pack(side="left", padx=10)
         tk.Label(btns, text="双击某行打开评论者主页", bg=BG, fg=FG_DIM,
                  font=(UI_FONT, 10)).pack(side="right")
@@ -861,9 +1354,11 @@ class App(tk.Tk):
                 ("digg", "赞", 55, "e"), ("text", "评论内容", 360, "w"),
                 ("hit", "命中词", 90, "w"), ("time", "时间", 110, "center"),
                 ("url", "主页", 160, "w")]
-        self.tv1 = self._tree(f, cols, height=10)
+        # 日志先 pack 到页面底部，表格后建吃剩余空间。
+        # 反过来会让表格把日志挤成 1px。
+        self.log1 = self._log_area(f, height=4)
+        self.tv1 = self._tree(f, cols, height=9)
         self.tv1.bind("<Double-1>", lambda e: self._open_row(self.tv1))
-        self.log1 = self._log_area(f, height=5)
         return f
 
     def _go_lead(self):
@@ -1035,7 +1530,7 @@ class App(tk.Tk):
         b, self.k_kw_dl = self._field(kw2, "下载前 N 个（0=全部）",
                                       width=16, default="10")
         b.pack(side="left", padx=(0, 12))
-        self.k_kw_btn = ttk.Button(kw2, text="搜索并下载",
+        self.k_kw_btn = self._round_button(kw2, text="搜索并下载",
                                    command=self._go_kw_download)
         self.k_kw_btn.pack(side="left")
 
@@ -1083,19 +1578,19 @@ class App(tk.Tk):
 
         btns = tk.Frame(f, bg=BG)
         btns.pack(fill="x", padx=16, pady=(12, 0))
-        self.k_btn = ttk.Button(btns, text="开始采集", style="Go.TButton",
+        self.k_btn = self._round_button(btns, text="开始采集", style="Go.TButton",
                                 command=self._go_links)
         self.k_btn.pack(side="left")
-        ttk.Button(btns, text="导出 CSV",
+        self._round_button(btns, text="导出 CSV",
                    command=self._export).pack(side="left", padx=10)
 
         cols = [("digg", "点赞", 80, "e"), ("comment", "评论", 70, "e"),
                 ("share", "转发", 70, "e"), ("collect", "收藏", 70, "e"),
                 ("author", "作者", 120, "w"), ("desc", "文案", 380, "w"),
                 ("time", "发布", 120, "center"), ("dur", "时长", 65, "center")]
-        self.tv2 = self._tree(f, cols, height=10)
+        self.log2 = self._log_area(f, height=4)
+        self.tv2 = self._tree(f, cols, height=9)
         self.tv2.bind("<Double-1>", lambda e: self._open_row(self.tv2))
-        self.log2 = self._log_area(f, height=5)
         return f
 
     def _go_kw_download(self):
@@ -1393,51 +1888,67 @@ class App(tk.Tk):
     # ================= 标签页 3：主页作品 =================
     def _tab_user(self):
         f = tk.Frame(self, bg=BG)
+
+        # ---- 输入区：紧凑单行 ----
         card, card_in = self._bordered(f)
         card.pack(fill="x", padx=18, pady=(16, 0))
         inner = tk.Frame(card_in, bg=BG2)
         inner.pack(fill="x", padx=18, pady=16)
 
-        r = tk.Frame(inner, bg=BG2)
-        r.pack(fill="x")
-        b, self.u_input = self._field(r, "主页链接 / sec_uid / 抖音号")
-        b.pack(side="left", fill="x", expand=True, padx=(0, 12))
-        b, self.u_pages = self._field(r, "页数", width=8, default="5")
-        b.pack(side="left", padx=(0, 12))
-        b, self.u_dlmax = self._field(r, "最多下载几个", width=12,
-                                      default="0")
-        b.pack(side="left")
+        tk.Label(inner, text="主页链接 / sec_uid / 抖音号", bg=BG2, fg=FG_DIM,
+                 font=(UI_FONT, 10), anchor="w").pack(fill="x", pady=(0, 5))
 
-        opt = tk.Frame(inner, bg=BG2)
-        opt.pack(fill="x", pady=(10, 0))
+        row = tk.Frame(inner, bg=BG2)
+        row.pack(fill="x")
+
+        self.u_input = self._round_entry(row, height=36, font_size=12)
+        self.u_input.pack(side="left", fill="x", expand=True, padx=(0, 12))
+
+        self.u_pages = self._round_entry(row, width=4, height=36,
+                                         font_size=12)
+        self.u_pages.insert(0, "5")
+        self.u_pages.pack(side="left", padx=(0, 8))
+        tk.Label(row, text="页", bg=BG2, fg=FG_DIM,
+                 font=(UI_FONT, 11)).pack(side="left", padx=(0, 14))
+
         self.u_download = tk.BooleanVar(value=False)
-        tk.Checkbutton(opt, text="同时下载视频（无水印）",
-                       variable=self.u_download, bg=BG2, fg=FG,
-                       selectcolor=BG3, activebackground=BG2,
-                       activeforeground=FG,
-                       font=(UI_FONT, 11)).pack(side="left")
-        tk.Label(opt, text="　「最多下载几个」填 0 = 全部",
-                 bg=BG2, fg=FG_DIM,
-                 font=(UI_FONT, 10)).pack(side="left")
+        tk.Checkbutton(row, text="同时下载视频", variable=self.u_download,
+                       bg=BG2, fg=FG, selectcolor=BG3,
+                       activebackground=BG2, activeforeground=FG,
+                       font=(UI_FONT, 11)).pack(side="left", padx=(0, 10))
 
+        self.u_dlmax = self._round_entry(row, width=4, height=36,
+                                         font_size=12)
+        self.u_dlmax.insert(0, "0")
+        self.u_dlmax.pack(side="left")
+        tk.Label(row, text="个", bg=BG2, fg=FG_DIM,
+                 font=(UI_FONT, 11)).pack(side="left", padx=(4, 4))
+        tk.Label(row, text="0=全部", bg=BG2, fg=FG_FAINT,
+                 font=(UI_FONT, 9)).pack(side="left")
+
+        # ---- 操作行 ----
         btns = tk.Frame(f, bg=BG)
-        btns.pack(fill="x", padx=16, pady=(12, 0))
-        self.u_btn = ttk.Button(btns, text="开始采集", style="Go.TButton",
-                                command=self._go_user)
+        btns.pack(fill="x", padx=18, pady=(12, 0))
+        self.u_btn = self._round_button(btns, text="开始采集",
+                                        style="Go.TButton",
+                                        command=self._go_user)
         self.u_btn.pack(side="left")
-        ttk.Button(btns, text="导出 CSV",
-                   command=self._export).pack(side="left", padx=10)
+        self._round_button(btns, text="导出 CSV",
+                           command=self._export).pack(side="left", padx=10)
 
-        self.u_info = tk.Label(f, text="", bg=BG, fg=FG, anchor="w",
-                               font=(UI_FONT, 12))
-        self.u_info.pack(fill="x", padx=18, pady=(10, 0))
+        # 作者信息：放在按钮行右侧，不占垂直空间
+        self.u_info = tk.Label(btns, text="", bg=BG, fg=FG_DIM, anchor="e",
+                               font=(UI_FONT, 11))
+        self.u_info.pack(side="right")
 
+        # ---- 表格：固定 10 行高 ----
         cols = [("digg", "点赞", 80, "e"), ("comment", "评论", 70, "e"),
-                ("share", "转发", 70, "e"), ("desc", "文案", 460, "w"),
+                ("share", "转发", 70, "e"), ("desc", "文案", 430, "w"),
                 ("time", "发布", 120, "center"), ("dur", "时长", 65, "center")]
+        # 日志先占底部，表格吃剩余空间
+        self.log3 = self._log_area(f, height=4)
         self.tv3 = self._tree(f, cols, height=9)
         self.tv3.bind("<Double-1>", lambda e: self._open_row(self.tv3))
-        self.log3 = self._log_area(f, height=5)
         return f
 
     def _go_user(self):
@@ -1466,11 +1977,30 @@ class App(tk.Tk):
     async def _run_user(self, w, cfg):
         target, pages = cfg["target"], cfg["pages"]
         sec = None
+
+        # 抖音自己的主页地址是 /user/self?from_tab_name=main，里面没有 sec_uid。
+        # 之前会把 "self" 当 sec_uid 发给服务端，返回 status_code=2 UserId不合法。
+        # 这种情况要明确告诉用户，而不是抛接口错误。
+        if re.search(r"/user/self(\b|[/?#])", target) or target.strip() == "self":
+            w.msgq.put(("log",
+                        "这是你自己的主页地址（/user/self），里面没有 sec_uid。\n"
+                        "请打开对方的个人主页，复制地址栏里 /user/MS4wLjAB... 那段。",
+                        "err"))
+            return
+
         m = re.search(r"/user/([A-Za-z0-9_\-]+)", target)
         if m:
             sec = m.group(1)
         elif target.startswith("MS4wLjAB"):
             sec = target
+
+        # sec_uid 必须是 MS4wLjAB 开头，否则一定是解析错了
+        if sec and not sec.startswith("MS4wLjAB"):
+            w.msgq.put(("log",
+                        f"「{sec}」不是有效的 sec_uid（应以 MS4wLjAB 开头）。\n"
+                        "请复制对方主页地址里 /user/ 后面的完整一串。",
+                        "err"))
+            return
 
         async with api.Client(COOKIE_PATH) as c:
             if not sec:
@@ -1485,10 +2015,20 @@ class App(tk.Tk):
                 (name, sec), _ = cands.most_common(1)[0]
                 w.msgq.put(("log", f"定位到 {name}", "ok"))
 
-            prof = await api.user_profile(c, sec)
-            w.msgq.put(("uinfo",
-                        f"{prof['nickname']}　粉丝 {api.human(prof['follower'])}"
-                        f"　作品 {prof['aweme_count']}", None))
+            # 先拿作者资料。拿不到也不要直接失败 ——
+            # 有些账号 profile 接口不认（私密、改过 sec_uid、风控），
+            # 但作品列表还能取。降级继续。
+            prof = None
+            try:
+                prof = await api.user_profile(c, sec)
+                w.msgq.put(("uinfo",
+                            f"{prof['nickname']}　粉丝 "
+                            f"{api.human(prof['follower'])}"
+                            f"　作品 {prof['aweme_count']}", None))
+            except api.DouyinError as e:
+                w.msgq.put(("log",
+                            f"作者资料拿不到（{str(e)[:50]}），"
+                            f"直接抓作品。用的 sec_uid：{sec}", "warn"))
             posts = await api.user_posts(
                 c, sec, pages=pages, per_page=18, delay=1.0,
                 on_page=lambda n, g, new, t: w.msgq.put(
@@ -1500,13 +2040,14 @@ class App(tk.Tk):
 
         if cfg["download"] and posts:
             todo = posts if cfg["dlmax"] == 0 else posts[:cfg["dlmax"]]
+            # profile 可能为 None（上面降级过），用 sec_uid 前段当名字兜底
+            who = (prof or {}).get("nickname") or sec[:16]
             w.msgq.put(("log",
                         f"  开始下载 {len(todo)} 个视频"
-                        f"（作者共 {len(posts)} 条）", "info"))
+                        f"（共 {len(posts)} 条）", "info"))
             await self._download_batch(
-                todo, prof["nickname"] or "作者", w,
-                subdir=re.sub(r'[\\/:*?"<>|\s]+', "_",
-                              prof["nickname"] or sec)[:24])
+                todo, who, w,
+                subdir=re.sub(r'[\\/:*?"<>|\s]+', "_", who)[:24])
 
     # ================= 标签页 4：AI 热点分析 =================
     def _tab_ai(self):
@@ -1538,12 +2079,12 @@ class App(tk.Tk):
 
         btns = tk.Frame(f, bg=BG)
         btns.pack(fill="x", padx=16, pady=(12, 0))
-        self.ai_btn = ttk.Button(btns, text="拆解爆款", style="Go.TButton",
+        self.ai_btn = self._round_button(btns, text="拆解爆款", style="Go.TButton",
                                  command=self._go_ai)
         self.ai_btn.pack(side="left")
-        ttk.Button(btns, text="AI 设置",
+        self._round_button(btns, text="AI 设置",
                    command=self._open_ai_settings).pack(side="left", padx=10)
-        ttk.Button(btns, text="保存结果",
+        self._round_button(btns, text="保存结果",
                    command=self._save_ai).pack(side="left")
         self.ai_cfg_lbl = tk.Label(btns, text="", bg=BG, fg=FG_DIM,
                                    font=(UI_FONT, 10))
@@ -1591,8 +2132,9 @@ class App(tk.Tk):
             # 强调
             ("bold", {"font": (UI_FONT, 12, "bold"), "foreground": "#ffffff"}),
             # 行内代码 / 文案原文
-            ("code", {"font": (MONO_FONT, 11), "foreground": "#ffd479",
-                      "background": "#2b2f36"}),
+            # 行内代码/文案原文：只改字体和颜色，不加背景块 ——
+            # 加了背景框在深色主题里像被选中的文本，容易被误读
+            ("code", {"font": (MONO_FONT, 11), "foreground": "#E8C07D"}),
             # 分隔线：之前 #3a3f47 和背景太接近，几乎看不见
             ("hr", {"font": (UI_FONT, 7), "foreground": "#4a525e",
                     "spacing1": 14, "spacing3": 14}),
@@ -1802,13 +2344,13 @@ class App(tk.Tk):
                     self.ai_out.insert("end", "\n", "doc")
                     self.ai_out.insert("end", "─" * max(20, avail_cols) + "\n", "hr")
                 elif level == 1:
-                    # 后面的一级标题：左侧细色条 + 白字
-                    self.ai_out.insert("end", "▎", "bar1")
-                    self._insert_inline(" " + title, "h1")
+                    # 一级标题：左侧亮色条 + 白字，条和字之间留 2 个空格
+                    self.ai_out.insert("end", "▎  ", "bar1")
+                    self._insert_inline(title, "h1")
                     self.ai_out.insert("end", "\n", "h1")
                 elif level == 2:
-                    self.ai_out.insert("end", "▎", "bar2")
-                    self._insert_inline(" " + title, "h2")
+                    self.ai_out.insert("end", "▎  ", "bar2")
+                    self._insert_inline(title, "h2")
                     self.ai_out.insert("end", "\n", "h2")
                 else:
                     self._insert_inline(title, "h3")
@@ -2020,11 +2562,11 @@ class App(tk.Tk):
 
         btns = tk.Frame(win, bg=BG)
         btns.pack(fill="x", padx=24, pady=(16, 20))
-        ttk.Button(btns, text="保存", style="Go.TButton",
+        self._round_button(btns, text="保存", style="Go.TButton",
                    command=save).pack(side="left")
-        ttk.Button(btns, text="测试连接", command=test).pack(side="left",
+        self._round_button(btns, text="测试连接", command=test).pack(side="left",
                                                             padx=10)
-        ttk.Button(btns, text="取消", command=win.destroy).pack(side="left")
+        self._round_button(btns, text="取消", command=win.destroy).pack(side="left")
 
     # ================= 标签页 5：链接转换 =================
     def _tab_convert(self):
@@ -2037,7 +2579,7 @@ class App(tk.Tk):
         b, self.v_in = self._field(inner,
                                    "粘贴主页链接 / 作品链接 / sec_uid / ID")
         b.pack(fill="x")
-        ttk.Button(inner, text="转换", style="Go.TButton",
+        self._round_button(inner, text="转换", style="Go.TButton",
                    command=self._go_convert).pack(anchor="w", pady=(10, 0))
 
         self.v_out = tk.Text(f, bg=BG2, fg=FG, relief="flat", height=12,
@@ -2108,9 +2650,11 @@ class App(tk.Tk):
         self.after(80, self._pump)
 
     def _add_lead(self, r):
+        idx = len(self.tv1.get_children())
+        zebra = "even" if idx % 2 else "odd"
         self.tv1.insert("", "end", values=(
             r["nickname"], r["ip"], f"{r['digg']:,}", r["text"][:70],
-            r["hit"], r["time"], r["url"]), tags=(r["url"],))
+            r["hit"], r["time"], r["url"]), tags=(r["url"], zebra))
         # 新行滚动到可见位置，配合"命中条数"的跳动，能看出来在长
         self.tv1.see(self.tv1.get_children()[-1])
         self._bump_count()
@@ -2120,11 +2664,14 @@ class App(tk.Tk):
         self._show_banner(f"采集中…已命中 {n} 条", f"{n} 条")
 
     def _add_video(self, tv, v):
+        idx = len(tv.get_children())
+        zebra = "even" if idx % 2 else "odd"
         tv.insert("", "end", values=(
             f"{v['digg']:,}", f"{v['comment']:,}", f"{v['share']:,}",
             f"{v['collect']:,}", v["author"], v["desc"][:60],
             v.get("create_time") or "",
-            api.human_dur(v["duration_ms"])), tags=(v.get("url", ""),))
+            api.human_dur(v["duration_ms"])),
+            tags=(v.get("url", ""), zebra))
         self.results.append(v)
         self._set_count(f"{len(self.results)} 条")
 
@@ -2273,15 +2820,19 @@ class App(tk.Tk):
 
         btns = tk.Frame(win, bg=BG)
         btns.pack(fill="x", padx=22, pady=(8, 18))
-        ttk.Button(btns, text="验证并保存", style="Go.TButton",
+        self._round_button(btns, text="验证并保存", style="Go.TButton",
                    command=do_save).pack(side="left")
-        ttk.Button(btns, text="取消",
+        self._round_button(btns, text="取消",
                    command=win.destroy).pack(side="left", padx=10)
 
 
 def main():
     app = App()
     # 开发用：DOUYIN_PREVIEW=某个 .md 文件时，启动就渲染它，方便调排版
+    _tab = os.environ.get("DOUYIN_TAB")
+    if _tab and _tab.isdigit():
+        app._tab_select(int(_tab))
+
     _pv = os.environ.get("DOUYIN_PREVIEW")
     if _pv and os.path.exists(_pv):
         try:
