@@ -133,10 +133,16 @@ class Worker(threading.Thread):
             self.msgq.put(("done", None, None))
 
 
+# 构建标识：每次打包都带时间戳，用来确认用户跑的是不是最新版。
+# 之前排查「改了代码但用户还是报旧错误」，就是因为旧进程还在内存里跑。
+APP_VERSION = "1.3.0"
+BUILD_STAMP = "2026-12-07 09:02"
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("抖音聚合采集  ·  by Ky1e1337")
+        self.title(f"抖音聚合采集  ·  by Ky1e1337  ·  v{APP_VERSION}")
         self.geometry("1180x800")
         self.minsize(1000, 690)
         self.configure(bg=BG)
@@ -596,6 +602,13 @@ class App(tk.Tk):
                           ("设置登录", self._open_login)):
             self._round_button(right, text=text, style="Ghost.TButton",
                        command=cmd).pack(side="right", padx=(8, 0))
+
+        # 版本常驻显示。排查「改了代码但界面还是老行为」时，
+        # 看一眼这里就知道跑的是不是最新构建。
+        self.ver_lbl = tk.Label(
+            right, text=f"v{APP_VERSION} · {BUILD_STAMP}",
+            bg=HERO_TOP, fg=FG_DIM, font=(UI_FONT, 9))
+        self.ver_lbl.pack(side="right", padx=(0, 14))
 
         # 底部发光线：用 Canvas 画，中间亮两端淡出
         glow = tk.Canvas(hero, height=1, bg=BG, highlightthickness=0, bd=0)
@@ -1895,8 +1908,17 @@ class App(tk.Tk):
         inner = tk.Frame(card_in, bg=BG2)
         inner.pack(fill="x", padx=18, pady=16)
 
-        tk.Label(inner, text="主页链接 / sec_uid / 抖音号", bg=BG2, fg=FG_DIM,
-                 font=(UI_FONT, 10), anchor="w").pack(fill="x", pady=(0, 5))
+        # 提示写具体。用户之前贴了 /user/self（自己的主页），
+        # 那里面没有 sec_uid，接口会返回 UserId不合法。
+        hint = tk.Frame(inner, bg=BG2)
+        hint.pack(fill="x", pady=(0, 5))
+        tk.Label(hint, text="对方的主页链接", bg=BG2, fg=FG_DIM,
+                 font=(UI_FONT, 10), anchor="w").pack(side="left")
+        tk.Label(hint,
+                 text="  形如 douyin.com/user/MS4wLjAB…　"
+                      "（自己的 /user/self 页不含 sec_uid，不能用）",
+                 bg=BG2, fg="#5A6474",
+                 font=(UI_FONT, 9), anchor="w").pack(side="left")
 
         row = tk.Frame(inner, bg=BG2)
         row.pack(fill="x")
