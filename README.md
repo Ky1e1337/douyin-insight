@@ -27,10 +27,29 @@ pip install wreq
 python3 src/cli.py login
 ```
 
-浏览器打开 https://www.douyin.com 登录 → F12 → Network → 刷新 → 点第一个
+默认从本机浏览器直接读，**不用按 F12，也不用开调试端口** —— 只要在
+Chrome / Edge / Brave / Vivaldi / Chromium / Arc 里登录过 douyin.com 就行。
+macOS 首次会弹一次钥匙串授权框，点「允许」。
+
+想看本机哪个浏览器有登录态：
+
+```bash
+python3 src/cli.py login --list-browsers
+```
+
+用 Safari / Firefox，或者自动读取失败时，走手动：
+
+```bash
+python3 src/cli.py login --manual
+```
+
+浏览器打开 douyin.com 登录 → F12 → Network → 刷新 → 点第一个
 `www.douyin.com` 请求 → 复制 Request Headers 里的 `Cookie:` 整行值 → 粘到终端。
 
-自动验证并存到 `~/.douyin-insight/cookies.json`（权限 600）。
+两种方式都会先在线验证（能拿到热榜才算通过），再存到
+`~/.douyin-insight/cookies.json`（权限 600）。
+
+界面里也一样：右上角「设置登录」→「从浏览器自动获取」。
 
 要用大模型总结，建一个 `~/.douyin-insight/.env`：
 
