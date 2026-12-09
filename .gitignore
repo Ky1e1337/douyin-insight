@@ -21,3 +21,6 @@ __pycache__/
 
 # macOS
 .DS_Store
+
+# 开发期交叉验证用，不随包发布
+src/tests/__pycache__/

@@ -28,6 +28,9 @@ a = Analysis(
     datas=[],
     hiddenimports=[
         "douyin_api", "login", "analyze", "llm",
+        # browser_cookie / _aes 是在函数里延迟 import 的（为了不拖慢启动），
+        # PyInstaller 静态分析看不到，必须显式声明。
+        "browser_cookie", "_aes",
         "signature.abogus", "signature.sm3", "signature.websign",
         "wreq",
     ],

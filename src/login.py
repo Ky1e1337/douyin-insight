@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""导出登录态。两条路，随便挑一条。
+"""导出登录态。默认全自动，读不到才退回手动。
 
-方式 A（推荐，任何浏览器都行）：手动复制
-    1. 浏览器打开 https://www.douyin.com 并确认已登录
-    2. F12 → Network（网络）→ 刷新页面
-    3. 点第一个 `www.douyin.com` 的请求
-    4. 在 Request Headers 里找到 `Cookie:`，整行值复制下来
-    5. 运行 `python3 src/cli.py login`，粘贴，回车，再按 Ctrl-D
+方式 A（默认，推荐）：从本机浏览器直接读
+    只要在 Chrome / Edge / Brave 里登录过 douyin.com 就行，
+    不用开调试端口，也不用按 F12。
+    macOS 上会弹一次 Keychain 授权框，点「允许」即可。
+        python3 src/cli.py login
 
-方式 B（有 Chrome 且开了调试端口）：自动读取
-    python3 src/login.py --auto --port 9222
+方式 B：手动粘贴（任何浏览器都行）
+    用 Safari / Firefox，或者自动读取失败时用这个。
+        python3 src/cli.py login --manual
 
-两种方式都会做一次在线验证：能拿到热榜才算成功。
+方式 C：连调试端口的 Chrome（需要浏览器带 --remote-debugging-port）
+        python3 src/login.py --auto --port 9222
+
+三种方式都会做一次在线验证：能拿到热榜才算成功。
 """
 
 import argparse
@@ -160,9 +163,21 @@ INSTRUCTIONS = """\
 """
 
 
+def from_browser(browser="auto"):
+    """从本机浏览器读 cookie。返回 (items, info) 或抛 CookieError。"""
+    import browser_cookie as bc
+    return bc.read_cookies("douyin.com", browser)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="导出抖音登录态")
-    ap.add_argument("--auto", action="store_true", help="从调试端口的 Chrome 自动读取")
+    ap.add_argument("--browser", default=None,
+                    help="从浏览器自动读：auto（默认）/ chrome / edge / brave …")
+    ap.add_argument("--manual", action="store_true",
+                    help="强制手动粘贴（跳过自动读取）")
+    ap.add_argument("--list-browsers", action="store_true",
+                    help="看本机有哪些浏览器、有没有登录态")
+    ap.add_argument("--auto", action="store_true", help="从调试端口的 Chrome 读取（旧方式）")
     ap.add_argument("--port", type=int, default=9222)
     ap.add_argument("--cookie", default=None, help="保存路径")
     ap.add_argument("--no-verify", action="store_true", help="跳过在线验证")
@@ -170,13 +185,31 @@ def main(argv=None):
 
     path = args.cookie or DEFAULT_PATH
 
+    if args.list_browsers:
+        import browser_cookie as bc
+        print("本机浏览器：")
+        print(bc.describe())
+        return 0
+
+    items = None
+
+    # 顺序：CDP（显式要求）→ 浏览器自动读（默认）→ 手动粘贴（兜底）
     if args.auto:
         items, err = from_cdp(args.port)
         if err:
-            print(f"[自动读取失败] {err}", file=sys.stderr)
-            print("改用手动方式：python3 src/cli.py login", file=sys.stderr)
+            print(f"[调试端口读取失败] {err}", file=sys.stderr)
+            print("试试自动读浏览器：python3 src/cli.py login", file=sys.stderr)
             return 1
-    else:
+    elif not args.manual:
+        try:
+            items, info = from_browser(args.browser or "auto")
+            print(f"从 {info['name']} 读到 {len(items)} 个 cookie")
+        except Exception as e:  # noqa: BLE001
+            print(f"[自动读取没成功] {e}\n", file=sys.stderr)
+            print("改用手动粘贴。", file=sys.stderr)
+            items = None
+
+    if items is None:
         print(INSTRUCTIONS)
         try:
             text = sys.stdin.read()

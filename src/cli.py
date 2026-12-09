@@ -467,12 +467,22 @@ def build():
     sp = common(sub.add_parser("doctor", help="环境自检"))
     sp.set_defaults(func=do_doctor)
 
-    sp = common(sub.add_parser("login", help="导出登录态（交互式粘贴 cookie）"))
-    sp.add_argument("--auto", action="store_true", help="从调试端口的 Chrome 自动读取")
+    sp = common(sub.add_parser(
+        "login", help="导出登录态（默认从本机浏览器自动读）"))
+    sp.add_argument("--browser", default=None,
+                    help="指定浏览器：auto / chrome / edge / brave …")
+    sp.add_argument("--manual", action="store_true", help="强制手动粘贴")
+    sp.add_argument("--list-browsers", action="store_true",
+                    help="看本机浏览器与登录态")
+    sp.add_argument("--auto", action="store_true",
+                    help="连调试端口的 Chrome（旧方式）")
     sp.add_argument("--port", type=int, default=9222)
     sp.add_argument("--no-verify", action="store_true")
     sp.set_defaults(func=lambda a: login_mod.main(
-        (["--auto"] if a.auto else []) + ["--port", str(a.port)]
+        ([f"--browser={a.browser}"] if a.browser else [])
+        + (["--manual"] if a.manual else [])
+        + (["--list-browsers"] if a.list_browsers else [])
+        + (["--auto"] if a.auto else []) + ["--port", str(a.port)]
         + (["--cookie", a.cookie] if a.cookie else [])
         + (["--no-verify"] if a.no_verify else [])))
 

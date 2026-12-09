@@ -135,8 +135,8 @@ class Worker(threading.Thread):
 
 # 构建标识：每次打包都带时间戳，用来确认用户跑的是不是最新版。
 # 之前排查「改了代码但用户还是报旧错误」，就是因为旧进程还在内存里跑。
-APP_VERSION = "1.3.0"
-BUILD_STAMP = "2026-12-07 09:02"
+APP_VERSION = "1.4.0"
+BUILD_STAMP = "2026-12-09 09:39"
 
 
 class App(tk.Tk):
@@ -2784,32 +2784,162 @@ class App(tk.Tk):
             import subprocess
             subprocess.Popen(["xdg-open", OUT_DIR])
 
+    def _bg_task(self, work, on_error=None, poll_ms=80):
+        """在后台线程跑 work()，结果回主线程。
+
+        work 返回一个 callable，该 callable 在主线程执行。
+        tkinter 不是线程安全的 —— 子线程里直接调 after / config
+        会抛 "main thread is not in main loop"（实测踩过）。用队列过渡。
+
+        work 抛异常时交给 on_error（也在主线程）。不传就打印到 stderr ——
+        静默吞掉错误会让界面卡在「读取中…」，比报错更难查。
+        """
+        q = queue.Queue()
+
+        def runner():
+            try:
+                q.put(("ok", work()))
+            except Exception as e:  # noqa: BLE001
+                q.put(("err", e))
+
+        threading.Thread(target=runner, daemon=True).start()
+
+        def poll():
+            try:
+                status, payload = q.get_nowait()
+            except queue.Empty:
+                self.after(poll_ms, poll)
+                return
+            if status == "ok":
+                payload()
+            elif on_error is not None:
+                on_error(payload)
+            else:
+                import traceback
+                traceback.print_exception(type(payload), payload,
+                                          payload.__traceback__)
+
+        self.after(poll_ms, poll)
+
     def _open_login(self):
+        """登录窗口。上面一键从浏览器读，下面保留手动粘贴兜底。"""
         win = tk.Toplevel(self)
         win.title("设置登录")
-        win.geometry("760x480")
+        win.geometry("760x650")
         win.configure(bg=BG)
         win.transient(self)
 
-        tk.Label(win, text="粘贴抖音 cookie", bg=BG, fg=FG,
-                 font=(UI_FONT, 14, "bold")).pack(anchor="w", padx=22,
-                                                        pady=(20, 6))
-        tk.Label(win, text=("1. 浏览器打开 douyin.com 登录\n"
-                            "2. F12 → Network → 刷新\n"
-                            "3. 点第一个 www.douyin.com 请求，"
-                            "复制 Request Headers 里的 Cookie 整行\n"
-                            "4. 粘到下面"),
-                 bg=BG, fg=FG_DIM, justify="left",
-                 font=(UI_FONT, 11)).pack(anchor="w", padx=22)
+        def state_of_browsers():
+            """返回 (found_list, [每行的描述])。在后台线程里跑。"""
+            import browser_cookie as bc
+            found = bc.detect_browsers()
+            parts = []
+            for b in found:
+                try:
+                    n = len(bc._read_from(b, "douyin.com"))
+                except Exception:  # noqa: BLE001
+                    parts.append(f"{b['name']}（读取失败）")
+                    continue
+                if n == 0:
+                    parts.append(f"{b['name']}（无抖音 cookie）")
+                else:
+                    parts.append(f"{b['name']} ✓ {n} 条")
+            return found, parts
 
-        txt = tk.Text(win, bg=BG2, fg=FG, relief="flat", height=12,
+        # ---------- 一、自动获取 ----------
+        tk.Label(win, text="一键获取登录态", bg=BG, fg=FG,
+                 font=(UI_FONT, 14, "bold")).pack(anchor="w", padx=22,
+                                                  pady=(20, 4))
+        tk.Label(win, text=("直接读本机浏览器里已登录的抖音 cookie，"
+                            "不用开调试端口，也不用按 F12。\n"
+                            "macOS 首次会弹一次钥匙串授权框，点「允许」即可。"),
+                 bg=BG, fg=FG_DIM, justify="left",
+                 font=(UI_FONT, 10)).pack(anchor="w", padx=22)
+
+        auto_row = tk.Frame(win, bg=BG)
+        auto_row.pack(fill="x", padx=22, pady=(12, 2))
+
+        detected = tk.Label(auto_row, text="检测中…", bg=BG, fg=FG_DIM,
+                            font=(UI_FONT, 10), anchor="w", justify="left")
+        detected.pack(side="left")
+
+        auto_msg = tk.Label(win, text="", bg=BG, fg=FG_DIM, anchor="w",
+                            justify="left", wraplength=690,
+                            font=(UI_FONT, 10))
+        auto_msg.pack(fill="x", padx=22, pady=(6, 0))
+
+        # _round_button 返回 Canvas，没有 state 选项，用标志位挡重复点击
+        busy = [False]
+
+        def do_auto():
+            if busy[0]:
+                return
+            busy[0] = True
+            auto_msg.config(text="读取中…（钥匙串可能会弹授权框）", fg=WARN)
+
+            def work():
+                import browser_cookie as bc
+                items, info = bc.read_cookies("douyin.com")
+                import login as lm
+                okk, text = lm.verify(items)
+                if okk:
+                    lm.save(items, COOKIE_PATH)
+                return lambda: after_auto(okk, text, info["name"])
+
+            def after_auto(okk, text, name):
+                busy[0] = False
+                if not okk:
+                    auto_msg.config(text=f"✗ {text}", fg=ERR)
+                    return
+                auto_msg.config(text=f"✓ {name} · {text}", fg=OK)
+                self._refresh_cookie()
+                win.after(900, win.destroy)
+
+            def failed(e):
+                busy[0] = False
+                auto_msg.config(text=f"✗ {e}", fg=ERR)
+
+            self._bg_task(work, on_error=failed)
+
+        auto_btn = self._round_button(auto_row, text="从浏览器自动获取",
+                                      command=do_auto, style="Go.TButton")
+        auto_btn.pack(side="right")
+
+        def scan():
+            def work():
+                found, parts = state_of_browsers()
+                return lambda: after_scan(found, parts)
+
+            def after_scan(found, parts):
+                if not found:
+                    detected.config(text="没检测到支持的浏览器", fg=WARN)
+                    return
+                detected.config(text="  ·  ".join(parts), fg=FG)
+
+            self._bg_task(work)
+
+        scan()
+
+        # ---------- 二、手动粘贴 ----------
+        tk.Frame(win, bg=BORDER, height=1).pack(fill="x", padx=22, pady=(16, 0))
+
+        tk.Label(win, text="手动粘贴", bg=BG, fg=FG,
+                 font=(UI_FONT, 12, "bold")).pack(anchor="w", padx=22,
+                                                  pady=(14, 2))
+        tk.Label(win, text=("自动获取不行时用这个。浏览器打开 douyin.com 并登录 → "
+                            "F12 → Network → 刷新 → 点第一个 www.douyin.com 请求 → "
+                            "复制 Request Headers 里 Cookie 那一整行"),
+                 bg=BG, fg=FG_DIM, justify="left", wraplength=700,
+                 font=(UI_FONT, 10)).pack(anchor="w", padx=22)
+
+        txt = tk.Text(win, bg=BG2, fg=FG, relief="flat", height=7,
                       font=(MONO_FONT, 10), padx=12, pady=10,
-                      insertbackground=FG)
-        txt.pack(fill="both", expand=True, padx=22, pady=(10, 6))
+                      insertbackground=FG, highlightthickness=0)
+        txt.pack(fill="both", expand=True, padx=22, pady=(8, 4))
 
         msg = tk.Label(win, text="", bg=BG, fg=FG_DIM,
-                       font=(UI_FONT, 11))
-        msg.pack(anchor="w", padx=22)
+                       font=(UI_FONT, 10), anchor="w")
+        msg.pack(fill="x", padx=22)
 
         def do_save():
             raw = txt.get("1.0", "end").strip()
@@ -2822,13 +2952,12 @@ class App(tk.Tk):
                 msg.config(text="没解析出 cookie", fg=ERR)
                 return
             msg.config(text=f"解析到 {len(items)} 个，验证中…", fg=WARN)
-            win.update()
 
-            def job():
+            def work():
                 okk, text = lm.verify(items)
                 if okk:
                     lm.save(items, COOKIE_PATH)
-                win.after(0, lambda: done(okk, text))
+                return lambda: done(okk, text)
 
             def done(okk, text):
                 if okk:
@@ -2838,22 +2967,55 @@ class App(tk.Tk):
                 else:
                     msg.config(text="✗ " + text, fg=ERR)
 
-            threading.Thread(target=job, daemon=True).start()
+            self._bg_task(work)
 
         btns = tk.Frame(win, bg=BG)
-        btns.pack(fill="x", padx=22, pady=(8, 18))
-        self._round_button(btns, text="验证并保存", style="Go.TButton",
-                   command=do_save).pack(side="left")
+        btns.pack(fill="x", padx=22, pady=(6, 16))
+        self._round_button(btns, text="验证并保存",
+                           command=do_save).pack(side="left")
         self._round_button(btns, text="取消",
-                   command=win.destroy).pack(side="left", padx=10)
+                           command=win.destroy).pack(side="left", padx=10)
 
 
 def main():
+    # 打包自检：DOUYIN_SELFTEST=/path/out.json 时不做界面，
+    # 只跑一次「从浏览器读 cookie」，把结果写成 JSON 后退出。
+    # 用来确认 browser_cookie / _aes 在冻结环境里真的能 import 并工作。
+    selftest = os.environ.get("DOUYIN_SELFTEST")
+    if selftest:
+        import json
+        import traceback
+        result = {"ok": False}
+        try:
+            import browser_cookie as bc
+            result["frozen"] = bool(getattr(sys, "frozen", False))
+            result["browsers"] = [
+                {"key": b["key"], "name": b["name"]} for b in bc.detect_browsers()
+            ]
+            items, info = bc.read_cookies("douyin.com")
+            result.update({
+                "ok": True,
+                "source": info["name"],
+                "count": len(items),
+                "has_login": bc.has_login(items),
+            })
+        except Exception as e:  # noqa: BLE001
+            result["error"] = f"{type(e).__name__}: {e}"
+            result["trace"] = traceback.format_exc()
+        with open(selftest, "w", encoding="utf-8") as f:
+            json.dump(result, f, ensure_ascii=False, indent=2)
+        return
+
     app = App()
     # 开发用：DOUYIN_PREVIEW=某个 .md 文件时，启动就渲染它，方便调排版
     _tab = os.environ.get("DOUYIN_TAB")
     if _tab and _tab.isdigit():
         app._tab_select(int(_tab))
+
+    # 开发用：DOUYIN_OPEN_LOGIN=1 启动后直接弹出登录窗口。
+    # 自绘按钮点不到，只能这样进，方便调界面和截图。
+    if os.environ.get("DOUYIN_OPEN_LOGIN"):
+        app.after(600, app._open_login)
 
     _pv = os.environ.get("DOUYIN_PREVIEW")
     if _pv and os.path.exists(_pv):
