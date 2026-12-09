@@ -135,8 +135,8 @@ class Worker(threading.Thread):
 
 # 构建标识：每次打包都带时间戳，用来确认用户跑的是不是最新版。
 # 之前排查「改了代码但用户还是报旧错误」，就是因为旧进程还在内存里跑。
-APP_VERSION = "1.4.2"
-BUILD_STAMP = "2026-12-09 10:15"
+APP_VERSION = "1.4.3"
+BUILD_STAMP = "2026-12-09 10:30"
 
 
 class App(tk.Tk):
@@ -1418,7 +1418,8 @@ class App(tk.Tk):
         videos_scanned = 0
         comments_scanned = 0
 
-        async with api.Client(COOKIE_PATH) as c:
+        async with api.Client(COOKIE_PATH,
+                                should_stop=lambda: self._stop_flag) as c:
             for kw in cfg["kws"]:
                 if self._stop_flag or hits >= cfg["limit"]:
                     break
@@ -1625,7 +1626,7 @@ class App(tk.Tk):
         self.results = []
         self.cur_log = self.log2
         self._set_status("搜索并下载…")
-        self._stop_flag = False
+        # 停止标志由 _start_worker 统一清，这里不用管
         self.k_kw_btn.config(state="disabled", text="处理中…")
         self.k_btn.config(state="disabled")
         self.prog.start(12)
@@ -1639,7 +1640,8 @@ class App(tk.Tk):
 
     async def _run_kw_download(self, w, cfg):
         found = {}
-        async with api.Client(COOKIE_PATH) as c:
+        async with api.Client(COOKIE_PATH,
+                                should_stop=lambda: self._stop_flag) as c:
             for kw in cfg["kws"]:
                 if self._stop_flag:
                     break
@@ -1742,7 +1744,6 @@ class App(tk.Tk):
         self.results = []
         self.cur_log = self.log2
         self._set_status("采集中…")
-        self._stop_flag = False
         self.k_btn.config(state="disabled")
         self.prog.start(12)
         cfg = {"ids": ids, "users": users, "comment": self.k_comment.get(),
@@ -1755,7 +1756,8 @@ class App(tk.Tk):
         ok = 0
         collected = []
 
-        async with api.Client(COOKIE_PATH) as c:
+        async with api.Client(COOKIE_PATH,
+                                should_stop=lambda: self._stop_flag) as c:
             # 先把主页链接展开成作品
             for sec in cfg.get("users") or []:
                 if self._stop_flag:
@@ -2001,7 +2003,6 @@ class App(tk.Tk):
         self.cur_log = self.log3
         self.u_info.config(text="")
         self._set_status("采集中…")
-        self._stop_flag = False
         self.u_btn.config(state="disabled")
         self.prog.start(12)
         cfg = {"target": target, "pages": pages,
@@ -2037,7 +2038,8 @@ class App(tk.Tk):
                         "err"))
             return
 
-        async with api.Client(COOKIE_PATH) as c:
+        async with api.Client(COOKIE_PATH,
+                                should_stop=lambda: self._stop_flag) as c:
             if not sec:
                 w.msgq.put(("log", f"搜索定位「{target}」…", "dim"))
                 vids, _ = await api.search_videos(c, target, 20)
@@ -2239,7 +2241,8 @@ class App(tk.Tk):
             w.msgq.put(("banner", f"第 1 步 / 3：采集「{kw}」赛道的视频", "采集中"))
             w.msgq.put(("btn", ("ai_btn", "① 采集视频…"), None))
 
-            async with api.Client(COOKIE_PATH) as c:
+            async with api.Client(COOKIE_PATH,
+                                should_stop=lambda: self._stop_flag) as c:
                 try:
                     videos, topics = await api.search_videos(c, kw, min(nv, 20))
                 except api.DouyinError as e:
@@ -2707,23 +2710,37 @@ class App(tk.Tk):
         self.results.append(v)
         self._set_count(f"{len(self.results)} 条")
 
+    def _reset_run_ui(self):
+        """把「运行中」的界面状态复位。任务结束和启动被拒都要用。
+
+        启动前会先把按钮置灰、进度条转起来；如果启动被拒又不复位，
+        界面就永久卡在「采集中…」——用户会以为程序死了。
+        """
+        self.prog.stop()
+        for name, label in (("l_btn", "开始获客"), ("k_btn", "开始采集"),
+                            ("u_btn", "开始采集"), ("ai_btn", "拆解爆款"),
+                            ("k_kw_btn", "搜索并下载")):
+            w = getattr(self, name, None)
+            if w:
+                try:
+                    w.config(state="normal", text=label)
+                except tk.TclError:
+                    pass
+        try:
+            self.l_stop.config(state="disabled")
+        except tk.TclError:
+            pass
+
     def _finish(self):
         # 工作线程发完 done 才算真正结束，这里才放开下一次启动
         self._busy = False
-        self.prog.stop()
+        self._reset_run_ui()
         n = len(self.results)
         if n:
             self._show_banner(f"完成 —— 命中 {n} 条，已保存到输出目录", f"{n} 条")
         else:
             self._show_banner("完成，但没有符合筛选条件的记录", "0 条")
         self._set_status("完成")
-        for name, label in (("l_btn", "开始获客"), ("k_btn", "开始采集"),
-                            ("u_btn", "开始采集"), ("ai_btn", "拆解爆款"),
-                            ("k_kw_btn", "搜索并下载")):
-            w = getattr(self, name, None)
-            if w:
-                w.config(state="normal", text=label)
-        self.l_stop.config(state="disabled")
         self._auto_save()
 
     def _auto_save(self):
@@ -2848,11 +2865,22 @@ class App(tk.Tk):
         # 光靠它挡不住极快的连点。所以另外记一个「已启动」标志，
         # 由 done 事件清掉 —— 即工作线程发完 done 才算真的结束。
         if old is not None and (old.is_alive() or getattr(self, "_busy", False)):
-            messagebox.showwarning(
-                "任务进行中",
-                f"{what}还在跑，等它结束，或者先点「停止」。\n\n"
-                "同时跑两个任务会让数据混在一起。")
+            # 用状态栏和日志提示，不弹模态框。
+            # 停止是在「上一个请求还在飞」的时候点的，用户这时常常已经把窗口
+            # 切走或最小化；模态框在后台等着，整个界面看着就像卡死。
+            self._set_status(f"{what}还在跑，先点「停止」或等它结束")
+            self._write_log(
+                f"没启动：{what}还在跑。等它结束，或者先点「停止」。"
+                "同时跑两个任务会让数据混在一起。", "warn")
+            self._show_banner(f"{what}还在跑", "未启动")
+            self._reset_run_ui()   # 否则按钮停在「采集中…」再也点不动
             return False
+
+        # 停止标志必须在这里统一清掉。
+        # 之前放在各入口里，只有 3 个 tab 写了，关键词获客和爆款拆解漏了 ——
+        # 点过「停止」之后那两页永远「开始」就立刻结束，什么都搜不到。
+        self._stop_flag = False
+
         self.worker = Worker(self.msgq, coro_factory)
         self._busy = True
         self.worker.start()

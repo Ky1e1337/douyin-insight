@@ -103,6 +103,10 @@ class NotLoggedIn(DouyinError):
     pass
 
 
+class Cancelled(DouyinError):
+    """用户点了停止。继承 DouyinError，所以已有的 except 分支自然会接住。"""
+
+
 # ---------------- 链接解析 ----------------
 # 抖音的作品链接有好几种形态，用户从不同地方复制出来就不一样：
 #   https://www.douyin.com/video/7712809795917871014
@@ -230,11 +234,14 @@ def sign(query: str, body: str = "") -> str:
 class Client:
     """一个复用的 HTTP 会话。所有请求共用同一套 cookie 和指纹。"""
 
-    def __init__(self, cookie_path, *, timeout=30):
+    def __init__(self, cookie_path, *, timeout=30, should_stop=None):
         self.cookie_path = cookie_path
         self.cookie_header, self.cookie_items = load_cookies(cookie_path)
         self.logged_in = cookie_has_login(self.cookie_items)
         self.timeout = timeout
+        # 可选的取消钩子。GUI 把「停止按钮有没有被点」传进来，
+        # 这样点停止后下一次请求就不会发出去，不必等当前这批跑完。
+        self.should_stop = should_stop
         self._client = None
 
     async def __aenter__(self):
@@ -263,8 +270,13 @@ class Client:
         对 5xx 和网络错误自动重试：抖音偶发 502/504，一次失败不代表接口坏了。
         4xx 和业务错误码不重试，那重试也没用。
         """
+        if self.should_stop and self.should_stop():
+            raise Cancelled("已停止")
+
         last = None
         for attempt in range(retries):
+            if self.should_stop and self.should_stop():
+                raise Cancelled("已停止")
             try:
                 return await self._get_once(path, params, referer)
             except DouyinError as e:
