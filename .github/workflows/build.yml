@@ -20,10 +20,10 @@ jobs:
           - os: windows-latest
             label: Windows x64
             artifact: DouyinCollector-Windows-x64
-          - os: macos-14
+          - os: macos-15
             label: macOS arm64
             artifact: DouyinCollector-macOS-arm64
-          # macOS x64 单列，默认不跑 —— GitHub 的 macos-13 runner 排队极慢，
+          # macOS x64 单列，默认不跑 —— intel runner 排队慢，
           # 会拖住 Windows 和 arm64 的产出。需要时手动触发 intel-mac job。
 
 
@@ -68,6 +68,14 @@ jobs:
         shell: bash
         run: |
           ARM=$(uname -m)
+          echo "runner 架构: $ARM"
+          # 标签会变（macos-14 已经下线，换成 macos-15）。
+          # 如果哪天 macos-NN 变成 x64，这里直接失败，
+          # 而不是静默产出一个架构不对却叫 arm64 的包。
+          if [ "$ARM" != "arm64" ]; then
+            echo "::error::期望 arm64 runner，实际 $ARM。请改用正确的 runner 标签，或把 artifact 改名。"
+            exit 1
+          fi
           APP=$(find dist -maxdepth 1 -name "*.app" | head -1)
           echo "打包 $APP（$ARM）"
           ditto -c -k --sequesterRsrc --keepParent "$APP" "${{ matrix.artifact }}.zip"
@@ -127,7 +135,7 @@ jobs:
   intel-mac:
     name: macOS x64 (manual)
     if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-13
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
