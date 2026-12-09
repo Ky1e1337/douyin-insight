@@ -135,8 +135,8 @@ class Worker(threading.Thread):
 
 # 构建标识：每次打包都带时间戳，用来确认用户跑的是不是最新版。
 # 之前排查「改了代码但用户还是报旧错误」，就是因为旧进程还在内存里跑。
-APP_VERSION = "1.4.1"
-BUILD_STAMP = "2026-12-09 10:04"
+APP_VERSION = "1.4.2"
+BUILD_STAMP = "2026-12-09 10:15"
 
 
 class App(tk.Tk):
@@ -150,6 +150,7 @@ class App(tk.Tk):
         self.msgq = queue.Queue()
         self._tweens = {}          # 进行中的动画，按 key 管理
         self.worker = None
+        self._busy = False        # 工作线程是否在跑（比 is_alive 早生效、晚释放）
         self.results = []
         self._stop_flag = False
         self.cur_log = None
@@ -1408,8 +1409,8 @@ class App(tk.Tk):
         cfg = {"kws": kws, "ckws": ckws, "ips": ips, "pages": pages,
                "per": per, "limit": limit, "minlike": minlike,
                "only1": self.l_only1.get(), "sort": self.l_sort.get()}
-        self.worker = Worker(self.msgq, lambda w: self._run_lead(w, cfg))
-        self.worker.start()
+        if not self._start_worker(lambda w: self._run_lead(w, cfg), what="关键词获客"):
+            return
 
     async def _run_lead(self, w, cfg):
         hits = 0
@@ -1633,8 +1634,8 @@ class App(tk.Tk):
 
         cfg = {"kws": kws, "count": count, "pages": pages, "dlmax": dlmax,
                "comment": self.k_comment.get()}
-        self.worker = Worker(self.msgq, lambda w: self._run_kw_download(w, cfg))
-        self.worker.start()
+        if not self._start_worker(lambda w: self._run_kw_download(w, cfg), what="关键词批量下载"):
+            return
 
     async def _run_kw_download(self, w, cfg):
         found = {}
@@ -1747,8 +1748,8 @@ class App(tk.Tk):
         cfg = {"ids": ids, "users": users, "comment": self.k_comment.get(),
                "download": self.k_download.get(), "dlmax": dlmax,
                "expand_pages": expand_pages}
-        self.worker = Worker(self.msgq, lambda w: self._run_links(w, cfg))
-        self.worker.start()
+        if not self._start_worker(lambda w: self._run_links(w, cfg), what="链接采集"):
+            return
 
     async def _run_links(self, w, cfg):
         ok = 0
@@ -2005,8 +2006,8 @@ class App(tk.Tk):
         self.prog.start(12)
         cfg = {"target": target, "pages": pages,
                "download": self.u_download.get(), "dlmax": dlmax}
-        self.worker = Worker(self.msgq, lambda w: self._run_user(w, cfg))
-        self.worker.start()
+        if not self._start_worker(lambda w: self._run_user(w, cfg), what="主页作品"):
+            return
 
     async def _run_user(self, w, cfg):
         target, pages = cfg["target"], cfg["pages"]
@@ -2228,9 +2229,8 @@ class App(tk.Tk):
         self._set_status("爆款拆解中…")
         self.prog.start(12)
         self.update()
-        self.worker = Worker(self.msgq,
-                             lambda w: self._run_ai(w, kws, nv, nc, model))
-        self.worker.start()
+        if not self._start_worker(lambda w: self._run_ai(w, kws, nv, nc, model), what="爆款拆解"):
+            return
 
     async def _run_ai(self, w, kws, nv, nc, model):
         all_text = []
@@ -2708,6 +2708,8 @@ class App(tk.Tk):
         self._set_count(f"{len(self.results)} 条")
 
     def _finish(self):
+        # 工作线程发完 done 才算真正结束，这里才放开下一次启动
+        self._busy = False
         self.prog.stop()
         n = len(self.results)
         if n:
@@ -2830,6 +2832,31 @@ class App(tk.Tk):
                                           payload.__traceback__)
 
         self.after(poll_ms, poll)
+
+    def _start_worker(self, coro_factory, *, what="任务"):
+        """启动一个后台采集任务。已有任务在跑就拒绝，返回 False。
+
+        之前 5 个入口都是直接 `self.worker = Worker(...)` ——
+        self.worker 被覆盖，旧线程没人管，会一直跑下去。
+        用户多点几次「开始采集」就有多个任务并发采同一批数据，
+        都往一个消息队列里塞，看起来就是「一直在采集」停不下来。
+
+        这里改成：上一个还活着就不让起新的，由「停止」或任务自然结束来收尾。
+        """
+        old = getattr(self, "worker", None)
+        # is_alive() 在线程 start() 之后、真正进入 run() 之前可能还是 False，
+        # 光靠它挡不住极快的连点。所以另外记一个「已启动」标志，
+        # 由 done 事件清掉 —— 即工作线程发完 done 才算真的结束。
+        if old is not None and (old.is_alive() or getattr(self, "_busy", False)):
+            messagebox.showwarning(
+                "任务进行中",
+                f"{what}还在跑，等它结束，或者先点「停止」。\n\n"
+                "同时跑两个任务会让数据混在一起。")
+            return False
+        self.worker = Worker(self.msgq, coro_factory)
+        self._busy = True
+        self.worker.start()
+        return True
 
     def _open_login(self):
         """登录窗口。上面一键从浏览器读，下面保留手动粘贴兜底。"""
