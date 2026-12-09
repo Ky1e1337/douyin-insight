@@ -135,8 +135,8 @@ class Worker(threading.Thread):
 
 # 构建标识：每次打包都带时间戳，用来确认用户跑的是不是最新版。
 # 之前排查「改了代码但用户还是报旧错误」，就是因为旧进程还在内存里跑。
-APP_VERSION = "1.4.0"
-BUILD_STAMP = "2026-12-09 09:39"
+APP_VERSION = "1.4.1"
+BUILD_STAMP = "2026-12-09 10:04"
 
 
 class App(tk.Tk):
@@ -1699,15 +1699,19 @@ class App(tk.Tk):
 
     def _go_links(self):
         raw = self.k_links.get("1.0", "end")
-        ids, users = [], []
+        ids, users, bad = [], [], []
         for line in raw.splitlines():
             line = line.strip()
             if not line:
                 continue
-            m = re.search(r"/(?:video|note)/(\d{15,25})", line)
-            if m:
-                ids.append(m.group(1))
+            # 先试作品 ID。覆盖 /video/、/note/、modal_id=、纯数字、短链。
+            # modal_id 优先于 /user/ —— 主页链接带 modal_id 时，
+            # 用户看的是那条视频，不是要展开整个主页。
+            aid, err = api.parse_aweme_id(line)
+            if aid:
+                ids.append(aid)
                 continue
+
             m = re.search(r"/user/([A-Za-z0-9_\-]+)", line)
             if m and self.k_expand.get():
                 users.append(m.group(1))
@@ -1715,10 +1719,18 @@ class App(tk.Tk):
             if line.startswith("MS4wLjAB") and self.k_expand.get():
                 users.append(line)
                 continue
-            if line.isdigit() and len(line) >= 15:
-                ids.append(line)
+
+            bad.append(f"{line[:50]}（{err}）")
+
         if not ids and not users:
-            messagebox.showwarning("提示", "没找到作品链接或主页链接")
+            detail = ""
+            if bad:
+                detail = "\n\n认不出这几行：\n" + "\n".join(bad[:3])
+            messagebox.showwarning(
+                "提示",
+                "没找到作品链接或主页链接。\n\n"
+                "支持：/video/、/note/、带 modal_id= 的页面链接、"
+                "纯数字 ID、v.douyin.com 短链。" + detail)
             return
         try:
             dlmax = max(0, int(self.k_dlmax.get() or 0))
@@ -2620,16 +2632,14 @@ class App(tk.Tk):
             out = [("sec_uid", m.group(1)),
                    ("主页链接", f"https://www.douyin.com/user/{m.group(1)}")]
         else:
-            m = re.search(r"/(?:video|note)/(\d{15,25})", t)
-            if m:
-                out = [("aweme_id", m.group(1)),
-                       ("作品链接", f"https://www.douyin.com/video/{m.group(1)}")]
+            # 作品 ID：/video/、/note/、modal_id=、纯数字、短链都能认
+            aid, _err = api.parse_aweme_id(t)
+            if aid:
+                out = [("aweme_id", aid),
+                       ("作品链接", f"https://www.douyin.com/video/{aid}")]
             elif t.startswith("MS4wLjAB"):
                 out = [("sec_uid", t),
                        ("主页链接", f"https://www.douyin.com/user/{t}")]
-            elif t.isdigit() and len(t) >= 15:
-                out = [("aweme_id", t),
-                       ("作品链接", f"https://www.douyin.com/video/{t}")]
         self.v_out.config(state="normal")
         self.v_out.delete("1.0", "end")
         if out:

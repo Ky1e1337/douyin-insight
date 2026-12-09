@@ -17,8 +17,10 @@ import asyncio
 import json
 import os
 import random
+import re
 import time
 import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta, timezone
 
 try:
@@ -76,6 +78,7 @@ VIDEO_SEARCH = "/aweme/v1/web/general/search/single/"
 SEARCH_ITEM = "/aweme/v1/web/search/item/"
 CHALLENGE_AWEME = "/aweme/v1/web/challenge/aweme/"
 VIDEO_RELATED = "/aweme/v1/web/aweme/related/"
+VIDEO_DETAIL = "/aweme/v1/web/aweme/detail/"
 COMMENTS = "/aweme/v1/web/comment/list/"
 
 # 这些端点除了 a_bogus，还要 x-secsdk-web-signature（ArgusSecurityPlugin 保护）。
@@ -98,6 +101,97 @@ class DouyinError(RuntimeError):
 
 class NotLoggedIn(DouyinError):
     pass
+
+
+# ---------------- 链接解析 ----------------
+# 抖音的作品链接有好几种形态，用户从不同地方复制出来就不一样：
+#   https://www.douyin.com/video/7712809795917871014
+#   https://www.douyin.com/note/7712809795917871014
+#   https://www.douyin.com/jingxuan?modal_id=7712809795917871014   ← 精选/推荐页弹层
+#   https://www.douyin.com/?modal_id=7712809795917871014
+#   https://www.douyin.com/user/xxx?modal_id=7712809795917871014  ← 主页弹层
+# 之前只认 /video/ 和 /note/ 两种，modal_id 形态一律报「没找到作品」。
+
+_AWEME_IN_PATH = re.compile(r"/(?:video|note)/(\d{15,25})")
+_AWEME_IN_MODAL = re.compile(r"[?&#]modal_id=(\d{15,25})")
+_SHORT_LINK = re.compile(r"https?://v\.douyin\.com/[A-Za-z0-9_\-]+/?")
+_BARE_ID = re.compile(r"^\d{15,25}$")
+
+
+def extract_aweme_id(text):
+    """从字符串里抽作品 ID。纯字符串处理，不发网络请求。
+
+    返回 (aweme_id, None) 或 (None, 原因)。
+    短链（v.douyin.com）在这里抽不到，交给 resolve_short_link。
+    """
+    if not text:
+        return None, "空输入"
+    t = text.strip()
+
+    # 纯 19 位 ID 直接给的情况
+    if _BARE_ID.match(t):
+        return t, None
+
+    m = _AWEME_IN_PATH.search(t)
+    if m:
+        return m.group(1), None
+
+    # modal_id 是弹层里播的那条视频，精选页、搜索页、主页都可能带
+    m = _AWEME_IN_MODAL.search(t)
+    if m:
+        return m.group(1), None
+
+    if _SHORT_LINK.search(t):
+        return None, "short_link"
+    return None, "没找到作品 ID"
+
+
+def resolve_short_link(url, timeout=10):
+    """跟随 v.douyin.com 短链的重定向，返回最终 URL。
+
+    抖音 App 分享出来的都是短链，302 到 /share/video/<id>/ 或
+    /share/user/<sec_uid>。用 urllib 而不是 wreq —— 这一跳不需要
+    TLS 指纹，走代理反而可能被拦。
+    """
+    req = urllib.request.Request(
+        url,
+        headers={
+            # 抖音对移动端 UA 的短链响应更完整，桌面 UA 有时不给跳转
+            "User-Agent": ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 "
+                           "like Mac OS X) AppleWebKit/605.1.15 "
+                           "(KHTML, like Gecko) Version/17.0 "
+                           "Mobile/15E148 Safari/604.1"),
+        },
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=timeout) as r:
+            return r.geturl()
+    except Exception as e:  # noqa: BLE001
+        raise DouyinError(f"短链展开失败：{e}") from e
+
+
+def parse_aweme_id(text, follow_short_link=True):
+    """把用户粘的一行东西变成作品 ID。
+
+    支持：/video/、/note/、modal_id=、纯数字 ID、v.douyin.com 短链、
+    以及 App 分享的整段文案（短链藏在文字里）。
+    返回 (aweme_id, None) 或 (None, 人话原因)。
+    """
+    aid, err = extract_aweme_id(text)
+    if aid:
+        return aid, None
+    if err == "short_link" and follow_short_link:
+        m = _SHORT_LINK.search(text)
+        try:
+            final = resolve_short_link(m.group(0))
+        except DouyinError as e:
+            return None, str(e)
+        aid, err2 = extract_aweme_id(final)
+        if aid:
+            return aid, None
+        return None, f"短链跳到了 {final[:60]}，但里面没有作品 ID"
+    return None, err
 
 
 def now_cn():
@@ -382,16 +476,39 @@ async def user_profile(client, sec_uid):
 
 
 async def video_detail(client, aweme_id):
-    """单条视频。走 related，因为 detail 接口对 uifid 要求更严。"""
+    """单条视频详情。
+
+    先走 detail 接口。这个接口要第二层签名（已在 SIGN_PROTECTED 里），
+    而且对 cookie 里的 uifid 要求严格 —— 早先的 cookie 拿不到，所以
+    之前退而用 related 从推荐流里捞。现在的 cookie 带完整 uifid，
+    detail 实测能拿到。
+
+    只有 detail 失败才退回 related —— 那条路只能看到推荐流里的视频，
+    从精选页/分享链接来的大概率不在里面，所以不能当主力。
+    """
+    aid = str(aweme_id)
+
+    try:
+        data = await client.get(
+            VIDEO_DETAIL,
+            {"aweme_id": aid, "aid": "6383"},
+            referer=f"https://www.douyin.com/video/{aid}",
+        )
+        aw = data.get("aweme_detail")
+        if aw and str(aw.get("aweme_id")) == aid:
+            return simplify(aw)
+    except DouyinError:
+        pass   # 401/403 之类，交给下面的 related 兜底
+
     data = await client.get(
         VIDEO_RELATED,
-        {"aweme_id": str(aweme_id), "filterGids": "", "count": "10"},
-        referer=f"https://www.douyin.com/video/{aweme_id}",
+        {"aweme_id": aid, "filterGids": "", "count": "10"},
+        referer=f"https://www.douyin.com/video/{aid}",
     )
     for a in data.get("aweme_list") or []:
-        if str(a.get("aweme_id")) == str(aweme_id):
+        if str(a.get("aweme_id")) == aid:
             return simplify(a)
-    raise DouyinError(f"没找到视频 {aweme_id}（可能已删除或受限）")
+    raise DouyinError(f"没找到视频 {aid}（可能已删除、私密或仅粉丝可见）")
 
 
 async def comments(client, aweme_id, limit=50, pages=2):
