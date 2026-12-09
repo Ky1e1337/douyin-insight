@@ -8,10 +8,29 @@ pyinstaller 会生成标准的 bundle 结构并处理好这些细节。
 """
 
 import os
+import re
 import sys
 
 block_cipher = None
 SRC = os.path.abspath("src")
+
+
+def app_version():
+    """从 src/gui.py 读 APP_VERSION，别在两处各写一份。
+
+    .app 的 CFBundleShortVersionString 和界面标题显示的是同一个版本，
+    分开维护早晚会不一致（之前 gui 是 1.4.0、spec 还停在 1.0）。
+    用正则而不是 import —— gui.py 依赖 tkinter，打包环境里不一定能导入。
+    """
+    path = os.path.join(SRC, "gui.py")
+    with open(path, encoding="utf-8") as f:
+        m = re.search(r'^APP_VERSION\s*=\s*["\']([^"\']+)', f.read(), re.M)
+    if not m:
+        raise SystemExit(f"没在 {path} 里找到 APP_VERSION")
+    return m.group(1)
+
+
+VERSION = app_version()
 
 # 图标按平台选：macOS 用 .icns，Windows 用 .ico
 if sys.platform == "win32":
@@ -90,8 +109,8 @@ if sys.platform != "win32":
         info_plist={
             "CFBundleName": "抖音聚合采集",
             "CFBundleDisplayName": "抖音聚合采集",
-            "CFBundleShortVersionString": "1.0",
-            "CFBundleVersion": "1.0",
+            "CFBundleShortVersionString": VERSION,
+            "CFBundleVersion": VERSION,
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "11.0",
             "LSApplicationCategoryType": "public.app-category.productivity",

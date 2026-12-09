@@ -82,7 +82,12 @@ jobs:
           import sys, os
           sys.path.insert(0, os.path.abspath('src'))
           import tkinter, wreq, douyin_api, llm, analyze, login
-          print('deps ok')
+          # browser_cookie / _aes 是在函数里延迟 import 的，
+          # PyInstaller 静态分析看不到，必须显式验一下真的在包里。
+          import browser_cookie, _aes
+          assert hasattr(browser_cookie, 'read_cookies')
+          assert hasattr(_aes, 'gcm_decrypt')
+          print('deps ok, browsers:', len(browser_cookie.detect_browsers()))
           import gui
           app = gui.App()
           app.update()
